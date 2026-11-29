@@ -39,7 +39,7 @@ web 本身沒有登入，安全全靠前面的閘門。閘門的實作在 servic
 
 新增會寫入或會觸發 worker 的路由時，先想清楚它該不該在 Tunnel 那一側擋掉；要擋的話 service-core 的站台設定也要改。
 
-用 Podman 代替 Docker 也行（Debian 13 實測）：`apt install podman-docker docker-compose catatonit nftables aardvark-dns`、`systemctl enable --now podman.socket podman-restart.service`，
+用 Podman 代替 Docker 也行（Debian 13 實測）：`apt install podman-docker docker-compose catatonit nftables aardvark-dns`、`systemctl enable --now podman.socket podman-restart.service`（開機時只會重啟 `restart: always` 的容器，所以 compose 不能用 `unless-stopped`），
 之後照常用 `docker compose`。`catatonit` 給 `init: true` 用，`nftables`、`aardvark-dns` 給 netavark 建網路與容器內 DNS 用。
 
 **1. 取得程式與機密**
