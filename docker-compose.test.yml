@@ -4,7 +4,7 @@
 name: newsletter-ops-test
 
 x-app: &app
-  restart: unless-stopped
+  restart: always  # podman-restart.service 開機時只重啟 always 的容器；unless-stopped 重開機後會停著
   init: true
   pull_policy: build
   volumes:
