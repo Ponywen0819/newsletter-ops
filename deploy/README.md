@@ -16,7 +16,7 @@ worker 容器：每天 08:00 跑每日流程（be 網路，只有 web 連得到�
 
 - `Dockerfile`：一個檔、兩個 target，建出兩個映像：`newsletter-ops-web`（`--target web`）與 `newsletter-ops-worker`（`--target worker`）。
   各自只帶自己 app 的 venv（`/opt/web-server`、`/opt/worker`，用 uv 鎖定的依賴、不可編輯安裝），**不帶原始碼、也沒有 uv**，指令直接在 PATH 上；
-  非 root 執行，兩邊共用 base 層（使用者、`config/`、volume 連結）。web 另外帶前端：先用 Node 建置 `apps/web-ui/`，只把 `dist` 帶進映像，
+  非 root 執行，兩邊共用 base 層（使用者、volume 連結）；`config/` 放在各映像最後一層，只改設定時前面的 venv 層不必重建。web 另外帶前端：先用 Node 建置 `apps/web-ui/`，只把 `dist` 帶進映像，
   所以 host 與映像裡都不需要 Node；worker 另外帶 `.claude/`（寫報告的 skill）。`.dockerignore` 是白名單，前端原始碼與 `apps/web-ui/public/`（圖示）要放行才進得了 build context。
 - `docker-compose.yml`：`web`、`worker` 兩個服務與 volume。`worker` 跑 `worker`（見 [apps/worker/README.md](../apps/worker/README.md)），
   它的 `/status`、`/run`、`/job` 不 publish，而且只在 `be` 網路：`/run` 會燒額度、寄信，只有 web 的維運頁（`/ops`，閘門只在區網入口放行）連得到，閘門碰不到 worker。
@@ -39,7 +39,7 @@ web 本身沒有登入，安全全靠前面的閘門。閘門的實作在 servic
 
 新增會寫入或會觸發 worker 的路由時，先想清楚它該不該在 Tunnel 那一側擋掉；要擋的話 service-core 的站台設定也要改。
 
-用 Podman 代替 Docker 也行（Debian 13 實測）：`apt install podman-docker docker-compose catatonit nftables aardvark-dns`、`systemctl enable --now podman.socket podman-restart.service`，
+用 Podman 代替 Docker 也行（Debian 13 實測）：`apt install podman-docker docker-compose catatonit nftables aardvark-dns`、`systemctl enable --now podman.socket podman-restart.service`（開機時只會重啟 `restart: always` 的容器，所以 compose 不能用 `unless-stopped`），
 之後照常用 `docker compose`。`catatonit` 給 `init: true` 用，`nftables`、`aardvark-dns` 給 netavark 建網路與容器內 DNS 用。
 
 **1. 取得程式與機密**
@@ -130,12 +130,14 @@ deploy/deploy.sh v1.4.0                           # 手動部署某個版本（�
 
 發行時在 `main` 打 `v*` tag（例如 `git tag v1.2.0 && git push origin v1.2.0`），[release.yml](../.github/workflows/release.yml) 會建一次兩個映像推到
 `ghcr.io/ponywen0819/newsletter-ops-web` 與 `ghcr.io/ponywen0819/newsletter-ops-worker`，同一個映像打上 `v1.2.0`、`latest`、`sha-<commit>`，只建 `linux/arm64`。
-兩個都推上去後，接著跑 [deploy.yml](../.github/workflows/deploy.yml)：ssh 到正式機執行 [`deploy.sh`](deploy.sh) `v1.2.0`——
+兩個都推上去後，接著呼叫 service-core 的共用部署 workflow（`Ponywen0819/service-core/.github/workflows/deploy.yml@main`，
+通用說明見 service-core 的 `deploy/README.md`）：ssh 到正式機執行這個 repo 的 [`deploy.sh`](deploy.sh) `v1.2.0`——
 repo 切到那個 tag（compose 檔跟著版本走）、拉同一個版本的映像、`up -d --remove-orphans`、等 web 與 worker healthy，結果就是 Actions 的成敗。
 每日流程、白天那輪或手動工作正在跑時，`deploy.sh` 會等它跑完（最多 30 分鐘）再重建，不打斷執行。
+`deploy.sh` 是 service-core 範本的這個專案版本（多了等 pipeline 鎖），跟著這個 repo 的 tag 走；ssh 那段只在 service-core 維護。
 
 `selftest` 只在 PR 跑，合併到 `main` 與打 tag 都不再重跑；**只合併不打 tag 不會出新映像，也不會部署**——正式機只在打 tag 時變動。
-workflow 都跑在自架 runner（標籤 `self-hosted, linux, x64`，Windows 的 WSL2，和正式機同一個區網），不用 GitHub 的分鐘數；x64 上建 arm64 映像靠 QEMU，比較慢。
+workflow 都跑在自架 runner（標籤 `self-hosted, linux, x64`，Windows 主機上的 Docker 容器，見 service-core 的 `common/github-runner.yml`；和正式機同一個區網），不用 GitHub 的分鐘數；x64 上建 arm64 映像靠 QEMU，比較慢。
 runner 關機時工作會排隊等它。repo 是公開的，fork 來的 PR 不會在 runner 上跑；deploy 只有 tag push 與手動觸發會跑。
 
 設定（一次）：
@@ -166,6 +168,7 @@ runner 關機時工作會排隊等它。repo 是公開的，fork 來的 PR 不�
 日常：
 
 - 部署紀錄就在 Actions 的 deploy job；重新部署或**退版**：Actions → deploy → Run workflow，填版本號（例如 `v1.4.0`）。
+  手動觸發用的是預設分支（`main`）上的 [deploy.yml](../.github/workflows/deploy.yml)。
   `deploy.sh` 之前的版本（v1.3.0 以前）沒有這支腳本，退到那麼舊要在 host 上手動 `git checkout` 與 `NEWSLETTER_TAG=… docker compose up -d`。
 - 也可以在 host 上直接跑 `deploy/deploy.sh v1.4.0`，效果一樣。
 - `.env` 的 `NEWSLETTER_TAG` 由 `deploy.sh` 維護，記的是目前部署的版本，所以在 host 上手動下 `docker compose …` 也是同一版；不要手動改它，要換版本就部署。

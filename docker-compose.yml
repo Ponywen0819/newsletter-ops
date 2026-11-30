@@ -4,7 +4,7 @@ name: newsletter-ops
 
 # 同一個 Dockerfile 的兩個 target；兩個映像同一次建置、同一個 tag
 x-app: &app
-  restart: unless-stopped
+  restart: always  # podman-restart.service 開機時只重啟 always 的容器；unless-stopped 重開機後會停著
   init: true
   volumes:
     - newsletter-data:/var/lib/newsletter
