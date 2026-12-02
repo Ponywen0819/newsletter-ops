@@ -1,4 +1,5 @@
-import { type MouseEvent as ReactMouseEvent, useSyncExternalStore } from 'react'
+import { AppShell, Banner } from '@ponywen0819/ui-kit'
+import { useSyncExternalStore } from 'react'
 import { NavLink, Outlet, useLocation } from 'react-router-dom'
 import type { Status } from '../connectivity'
 import { useAuthHealth } from '../authHealth'
@@ -7,8 +8,6 @@ import { useSession } from '../session'
 import { lastSync, type SyncRecord } from '../sync'
 import { clearNotice, getNotice, subscribeQueue } from '../feedbackQueue'
 import type { AuthHealth } from '../types'
-import { RouteErrorBoundary } from './RouteErrorBoundary'
-import { ThemeSelect } from './ThemeSelect'
 
 const BANNER: Record<Exclude<Status, 'ok'>, string> = {
   offline: '離線中',
@@ -54,21 +53,13 @@ function AuthBar({ local }: { local: boolean }) {
   const message = health && authMessage(health)
   if (!health || !message) return null
   const fixable = health.state === 'missing' || health.state === 'expiring' || health.state === 'invalid'
+  const warn = health.state === 'unknown' || health.state === 'expiring'
   return (
-    <div className={`auth-bar ${health.state === 'unknown' || health.state === 'expiring' ? 'auth-bar-warn' : 'auth-bar-bad'}`}>
+    <Banner tone={warn ? 'warn' : 'bad'} className={`auth-bar ${warn ? 'auth-bar-warn' : 'auth-bar-bad'}`}>
       {message}
       {fixable && (local ? !onAuthPage && <NavLink to="/auth">前往授權</NavLink> : '，請在主機上重新授權')}
-    </div>
+    </Banner>
   )
-}
-
-export const CONTENT_ID = 'content'
-
-function skipToContent(e: ReactMouseEvent) {
-  const target = document.getElementById(CONTENT_ID)
-  if (!target) return
-  e.preventDefault()
-  target.focus()
 }
 
 /** reader：兩欄（頁面自己用 ReaderShell）；single：單欄卡片。由路由指定，載入中與出錯時外框不變。 */
@@ -78,14 +69,10 @@ export function Layout({ variant }: { variant: 'reader' | 'single' }) {
   const { pathname } = useLocation()
   const notice = useSyncExternalStore(subscribeQueue, getNotice) // 補送離線標記時的衝突、放棄
   return (
-    <div data-layout={variant}>
-      {/* 鍵盤使用者跳過頁首（筆電晨報頁還有一長串目錄）直接到內文；不改網址，只移焦點 */}
-      <a className="skip-link" href={`#${CONTENT_ID}`} onClick={skipToContent}>
-        跳到主要內容
-      </a>
-      <header>
-        <nav aria-label="主選單">
-          <span className="site-name">晨報</span>
+    <AppShell
+      brand="晨報"
+      nav={
+        <>
           <NavLink to="/" end>
             今日晨報
           </NavLink>
@@ -94,36 +81,35 @@ export function Layout({ variant }: { variant: 'reader' | 'single' }) {
           {session?.local && <NavLink to="/auth">Claude 授權</NavLink>}
           {/* /ops 能觸發執行，同 /auth 只服務本機 */}
           {session?.local && <NavLink to="/ops">維運</NavLink>}
-          <ThemeSelect />
-        </nav>
-      </header>
-      {/* 常駐的 status 區：內容從無到有，輔助科技才會唸出來；沒內容時 CSS 把它藏起來 */}
-      <div className="offline-bar" role="status">
-        {connectivity !== 'ok' && BANNER[connectivity]}
-        {(connectivity === 'offline' || connectivity === 'unreachable') && copyNote(lastSync())}
-        {connectivity === 'ok' && notice && (
-          <>
-            {notice}
-            <button type="button" onClick={clearNotice}>
-              知道了
-            </button>
-          </>
-        )}
-        {connectivity === 'login' && (
-          <button type="button" onClick={() => location.reload()}>
-            重新登入
-          </button>
-        )}
-      </div>
-      <AuthBar local={!!session?.local} />
-      <div className="page">
-        {/* 兩欄版面的內文欄由 ReaderShell 帶 id；單欄就是整張卡片 */}
-        <main className="card" id={variant === 'single' ? CONTENT_ID : undefined} tabIndex={variant === 'single' ? -1 : undefined}>
-          <RouteErrorBoundary key={pathname} reader={variant === 'reader'}>
-            <Outlet />
-          </RouteErrorBoundary>
-        </main>
-      </div>
-    </div>
+        </>
+      }
+      banners={
+        <>
+          {/* 常駐的 status 區：內容從無到有，輔助科技才會唸出來；沒內容時 CSS 把它藏起來 */}
+          <Banner live className="offline-bar">
+            {connectivity !== 'ok' && BANNER[connectivity]}
+            {(connectivity === 'offline' || connectivity === 'unreachable') && copyNote(lastSync())}
+            {connectivity === 'ok' && notice && (
+              <>
+                {notice}
+                <button type="button" onClick={clearNotice}>
+                  知道了
+                </button>
+              </>
+            )}
+            {connectivity === 'login' && (
+              <button type="button" onClick={() => location.reload()}>
+                重新登入
+              </button>
+            )}
+          </Banner>
+          <AuthBar local={!!session?.local} />
+        </>
+      }
+      layout={variant}
+      pageKey={pathname}
+    >
+      <Outlet />
+    </AppShell>
   )
 }

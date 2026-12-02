@@ -166,7 +166,7 @@ describe('ReportView 筆電新聞目錄', () => {
 
   it('窄螢幕的收合目錄：在今日頭條之後、預設收起；點一則就捲過去、收起來（左欄目錄同一份清單）', async () => {
     setup()
-    const toc = document.querySelector<HTMLDetailsElement>('details.mobile-toc')!
+    const toc = document.querySelector<HTMLDetailsElement>('details.ui-mobile-toc')!
     expect(toc.previousElementSibling).toHaveClass('callout')
     expect(toc.open).toBe(false)
     expect(within(toc).getByText('本期目錄').tagName).toBe('SUMMARY')
@@ -181,7 +181,7 @@ describe('ReportView 筆電新聞目錄', () => {
 
   it('窄螢幕目錄：跳過去後焦點在那一則（不會困在收起來的目錄裡）；帶修飾鍵（新分頁）不收', async () => {
     setup()
-    const toc = document.querySelector<HTMLDetailsElement>('details.mobile-toc')!
+    const toc = document.querySelector<HTMLDetailsElement>('details.ui-mobile-toc')!
     toc.open = true
     const link = within(toc).getByRole('link', { name: '資料來源', hidden: true })
     fireEvent.click(link, { ctrlKey: true }) // 新分頁開：照瀏覽器的預設，不攔、不收
@@ -205,7 +205,7 @@ describe('ReportView 筆電新聞目錄', () => {
     setup()
     const callout = screen.getByText('今日頭條：').closest('.callout')!
     expect(callout.closest('.unit')).toBeNull()
-    expect(callout).toBe(document.querySelector('.reader-body')!.firstElementChild) // 在所有單位與分類標題之前
+    expect(callout).toBe(document.querySelector('.ui-reader-body')!.firstElementChild) // 在所有單位與分類標題之前
     expect(list().queryByRole('link', { name: /今日頭條/ })).toBeNull()
   })
 

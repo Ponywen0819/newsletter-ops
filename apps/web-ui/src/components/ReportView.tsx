@@ -1,12 +1,11 @@
-import { memo, type MouseEvent, type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { memo, type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { isReaderWide, MobileToc, ReaderShell, Toc, type TocGroup, useSectionNav } from '@ponywen0819/ui-kit'
 import { Link, useNavigate } from 'react-router-dom'
 import { groupReport, type Grouped, type Unit } from '../reportUnits'
 import type { Adjacent, Block, Flags, KgFlag, ListItem, Mark, Marks, Report } from '../types'
-import { isWide, useSectionNav } from '../useSectionNav'
 import { FactFlagButton } from './FactFlagButton'
 import { FeedbackButtons } from './FeedbackButtons'
 import { EXTERNAL, Inline } from './Inline'
-import { ReaderShell } from './ReaderShell'
 
 type OnMark = (uid: string, mark: Mark) => void
 type OnFlag = (uid: string, flag: KgFlag | '') => void
@@ -133,56 +132,6 @@ function AdjacentNav({ prev, next }: Adjacent) {
   )
 }
 
-type NavGroup = { label: string; units: Unit[] }
-type LinkClick = (id: string) => (e: MouseEvent) => void
-
-/** 目錄的各組（分類小標＋每則）。筆電的左欄與手機的收合目錄共用。 */
-function NavGroups({ groups, activeId, onLinkClick }: { groups: NavGroup[]; activeId?: string; onLinkClick: LinkClick }) {
-  return groups.map((group, gi) => (
-    <div key={gi}>
-      {group.label && <p className="reader-nav-title">{group.label}</p>}
-      <ul>
-        {group.units.map((unit) => (
-          <li key={unit.id}>
-            <a
-              href={`#${unit.id}`}
-              title={unit.label}
-              aria-current={activeId !== undefined && unit.id === activeId ? 'true' : undefined}
-              onClick={onLinkClick(unit.id)}
-            >
-              <span>{unit.label}</span>
-            </a>
-          </li>
-        ))}
-      </ul>
-    </div>
-  ))
-}
-
-/**
- * 窄螢幕（<1100px，沒有左欄）的目錄：內文最上面一個收合的區塊，先看今天有哪些分類、點一下跳過去。
- * 點了就收起來，捲回來時不會擋住內文。
- */
-function MobileToc({ groups, onLinkClick }: { groups: NavGroup[]; onLinkClick: LinkClick }) {
-  const ref = useRef<HTMLDetailsElement>(null)
-  const jump: LinkClick = (id) => {
-    const go = onLinkClick(id)
-    return (e) => {
-      go(e)
-      // 帶修飾鍵（新分頁開）時照舊、目錄不收；真的跳過去了才收起來（焦點已由 goTo 移到那一則）
-      if (e.defaultPrevented && ref.current) ref.current.open = false
-    }
-  }
-  return (
-    <details ref={ref} className="mobile-toc">
-      <summary>本期目錄</summary>
-      <nav aria-label="新聞目錄（窄螢幕）">
-        <NavGroups groups={groups} onLinkClick={jump} />
-      </nav>
-    </details>
-  )
-}
-
 /**
  * 右欄的內文。和目錄分開並 memo：捲動時目錄的「目前項」一直在換，內文（幾十則、每則一排按鈕）不必跟著重畫；
  * 按有用／沒用時才因為 votes 變了而重畫。
@@ -207,7 +156,7 @@ const ReportBody = memo(function ReportBody({
       {grouped.groups.map((group, gi) => (
         <div key={gi} className="group">
           {group.heading && (
-            <h2 className="group-title" tabIndex={-1}>
+            <h2 className="group-title" data-unit-group tabIndex={-1}>
               <Inline nodes={group.heading.inline} />
             </h2>
           )}
@@ -246,7 +195,7 @@ export function ReportView({
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.defaultPrevented || e.ctrlKey || e.metaKey || e.altKey || !isWide()) return
+      if (e.defaultPrevented || e.ctrlKey || e.metaKey || e.altKey || !isReaderWide()) return
       if ((e.target as Element | null)?.closest?.('input, textarea, select, [contenteditable]')) return
       const step = e.key === 'j' ? 1 : e.key === 'k' ? -1 : 0
       const target = step ? ids[ids.indexOf(activeId) + step] : undefined
@@ -258,15 +207,19 @@ export function ReportView({
     return () => window.removeEventListener('keydown', onKeyDown)
   }, [ids, activeId, goTo])
 
-  const navGroups: NavGroup[] = useMemo(
-    () => [
-      ...grouped.groups.map((g) => ({ label: g.heading ? g.label : '', units: g.units })),
-      ...(grouped.sources ? [{ label: '', units: [grouped.sources] }] : []),
-    ],
-    [grouped],
-  )
+  const navGroups: TocGroup[] = useMemo(() => {
+    const items = (units: Unit[]) => units.map((u) => ({ id: u.id, label: u.label }))
+    return [
+      ...grouped.groups.map((g) => ({ label: g.heading ? g.label : '', items: items(g.units) })),
+      ...(grouped.sources ? [{ items: items([grouped.sources]) }] : []),
+    ]
+  }, [grouped])
+  // 窄螢幕（沒有左欄）的目錄：內文最上面（今日頭條之後）一個收合的區塊
   const toc = useMemo(
-    () => (navGroups.some((g) => g.units.length) ? <MobileToc groups={navGroups} onLinkClick={onLinkClick} /> : null),
+    () =>
+      navGroups.some((g) => g.items.length) ? (
+        <MobileToc summary="本期目錄" label="新聞目錄（窄螢幕）" groups={navGroups} onLinkClick={onLinkClick} />
+      ) : null,
     [navGroups, onLinkClick],
   )
 
@@ -277,9 +230,7 @@ export function ReportView({
         side={
           <>
             {grouped.title && <BlockView block={grouped.title} votes={votes} />}
-            <nav ref={navRef} className="reader-nav" aria-label="新聞目錄">
-              <NavGroups groups={navGroups} activeId={activeId} onLinkClick={onLinkClick} />
-            </nav>
+            <Toc ref={navRef} label="新聞目錄" groups={navGroups} activeId={activeId} onLinkClick={onLinkClick} />
           </>
         }
       >
