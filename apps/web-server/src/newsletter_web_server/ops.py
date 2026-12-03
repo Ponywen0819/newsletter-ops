@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import urllib.error
 import urllib.request
 from datetime import date, timedelta
@@ -27,6 +28,10 @@ DEFAULT_WORKER_URL = "http://127.0.0.1:8790"  # systemd 版與本機開發；com
 WORKER_TIMEOUT = 5  # 秒；/status 與 /run 都是馬上回（執行在背景）
 RUN_FROM = PIPELINE_STEPS
 JOB_KINDS = ("kg-rebuild", "sources-check")
+SCHEDULE_KEYS = ("daily", "rounds")
+SCHEDULE_ALL_KEYS = (*SCHEDULE_KEYS, "daily_at", "rounds_at")
+HHMM_RE = re.compile(r"(?:[01]\d|2[0-3]):[0-5]\d")
+MAX_ROUNDS = 12
 LOG_TAIL_LINES = 80
 LOG_TAIL_BYTES = 64 * 1024
 METRICS_DAYS = (7, 14, 30, 90)
@@ -38,6 +43,33 @@ def _read(path: Path) -> dict | None:
     except (OSError, ValueError):
         return None
     return data if isinstance(data, dict) else None
+
+
+def _time_param(key: str, val: object) -> str:
+    if val is None:
+        return "default"
+    if key == "daily_at":
+        if isinstance(val, str) and HHMM_RE.fullmatch(val):
+            return val
+        raise ApiError(HTTPStatus.BAD_REQUEST, "daily_at 必須是 HH:MM 或 null")
+    if isinstance(val, list) and 0 < len(val) <= MAX_ROUNDS and all(isinstance(t, str) and HHMM_RE.fullmatch(t) for t in val):
+        return ",".join(val)
+    raise ApiError(HTTPStatus.BAD_REQUEST, f"rounds_at 必須是 1~{MAX_ROUNDS} 個 HH:MM 的清單或 null")
+
+
+def _schedule_params(data: object) -> list[tuple[str, str]]:
+    if not isinstance(data, dict) or not data or set(data) - set(SCHEDULE_ALL_KEYS):
+        raise ApiError(HTTPStatus.BAD_REQUEST, f"排程參數只接受 {'、'.join(SCHEDULE_ALL_KEYS)}")
+    params: list[tuple[str, str]] = []
+    for k in SCHEDULE_KEYS:
+        if k in data:
+            if not isinstance(data[k], bool):
+                raise ApiError(HTTPStatus.BAD_REQUEST, f"{k} 必須是布林值")
+            params.append((k, "on" if data[k] else "off"))
+    for k in ("daily_at", "rounds_at"):
+        if k in data:
+            params.append((k, _time_param(k, data[k])))
+    return params
 
 
 class Ops:
@@ -70,7 +102,11 @@ class Ops:
             return {"online": False}
         if code != HTTPStatus.OK:
             return {"online": False}
-        return {"online": True, **{k: st.get(k) for k in ("scheduled", "run_at", "next_run_at", "state", "current")}}
+        out = {"online": True, **{k: st.get(k) for k in ("scheduled", "run_at", "next_run_at", "state", "current")}}
+        for k in ("rounds", "switches", "run_at_default", "rounds_default"):
+            if k in st:
+                out[k] = st[k]
+        return out
 
     def _log_tail(self, job: dict) -> list[str]:
         """job 指的 log（只限 logs/ 底下），從 offset 起的最後 LOG_TAIL_LINES 行。"""
@@ -129,6 +165,19 @@ class Ops:
             return {"started_at": body.get("started_at"), "id": body.get("id")}
         if code == HTTPStatus.CONFLICT:
             raise ApiError(HTTPStatus.CONFLICT, body.get("error") or "worker 正在執行別的工作，等它結束再試")
+        raise ApiError(HTTPStatus.BAD_GATEWAY, f"worker 回應 {code}：{body.get('error', '')}")
+
+    def schedule(self, data) -> dict:
+        """POST /api/ops/schedule：切換排程開關或修改排程時間，轉給 worker 的 POST /schedule。"""
+        params = _schedule_params(data)
+        try:
+            code, body = self._call("POST", "/schedule?" + urlencode(params))
+        except ConnectionError:
+            raise ApiError(HTTPStatus.SERVICE_UNAVAILABLE, "連不上 worker，無法切換排程") from None
+        if code == HTTPStatus.OK:
+            return body
+        if code == HTTPStatus.FORBIDDEN:
+            raise ApiError(HTTPStatus.FORBIDDEN, body.get("error") or "目前無法切換排程")
         raise ApiError(HTTPStatus.BAD_GATEWAY, f"worker 回應 {code}：{body.get('error', '')}")
 
     # ---------- 執行紀錄（logs/metrics/*.jsonl） ----------

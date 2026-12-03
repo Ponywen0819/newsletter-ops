@@ -12,6 +12,9 @@ token 剩 REMIND_DAYS 裡的天數時（推算的到期日），在驗證時間�
 白天的 NEWSLETTER_ROUNDS（預設 13:00,18:00,23:00，空字串＝關掉）各跑一輪 round 工作：抓新聞進候選池、補原文、萃取進知識圖譜，
 給下一份晨報用；不寫報告、不寄信。錯過超過 ROUND_GRACE 的那輪就不補（下一輪會一起抓）。
 NEWSLETTER_SCHEDULE=off（測試區）：不排程、不補跑、不驗認證、不寄提醒與備份，只接受 POST /run 與 POST /job。
+執行期的排程設定（state/schedule.json）：POST /schedule 可分別暫停 daily（每日流程）與 rounds（白天累積），
+也能覆寫每日執行時間（daily_at）與白天累積時間點（rounds_at），重啟後照舊（NEWSLETTER_RUN_AT／NEWSLETTER_ROUNDS 變成預設，被覆寫後要改回預設才會再吃環境變數）；
+關著時不跑、不寄失敗通知，重新打開或改到今天已過的時間都不補跑；認證驗證、備份與到期提醒不受影響；測試區回 403。
 手動的執行（POST /run、POST /job）記在 state/last_job.json：web 的維運頁（/ops）經 HTTP 呼叫這裡，讀這個檔顯示結果與 log。
 """
 from __future__ import annotations
@@ -60,6 +63,9 @@ AUTH_EXIT = {5: "auth", 6: "quota"}  # newsletter-write 的授權失敗／額度
 RETRY_AFTER = timedelta(minutes=30)  # 暫時性失敗（網路、來源掛掉）等這麼久重跑一次
 NO_RETRY = {0, daily.EXIT_STOPPED, *AUTH_EXIT}  # 重跑也沒用、或是人要它停的
 REMIND_DAYS = {30, 14, 7, 3, 1, 0, -1}  # token 剩這幾天時寄提醒；-1＝過期後第一天
+SWITCHES = ("daily", "rounds")  # 執行期可暫停／改時間的排程項目（存 state/schedule.json）
+MAX_ROUNDS = 12  # 白天累積時間點上限
+SCHEDULE_KEYS = (*SWITCHES, "daily_at", "rounds_at")
 
 
 def parse_hhmm(value: str) -> time:
@@ -75,11 +81,13 @@ def next_run_at(now: datetime, at: time, tz: ZoneInfo) -> datetime:
     return run if run > local else datetime.combine(local.date() + timedelta(days=1), at, tz)
 
 
-def due(now: datetime, record: dict | None, lock_held: bool, at: time, tz: ZoneInfo) -> str | None:
-    """現在該做什麼：None＝等下次、"busy"＝別條正在跑、"schedule"／"catchup"／"retry"＝現在跑（值就是 trigger）。"""
+def due(now: datetime, record: dict | None, lock_held: bool, at: time, tz: ZoneInfo, *,  # noqa: PLR0913 since 是 keyword-only
+        since: datetime | None = None) -> str | None:
+    """現在該做什麼：None＝等下次、"busy"＝別條正在跑、"schedule"／"catchup"／"retry"＝現在跑（值就是 trigger）。
+    since：開關最後一次從關變開的時間；今天的排定時間早於它＝關著時錯過的，不補跑、不重跑。"""
     local = now.astimezone(tz)
     scheduled = datetime.combine(local.date(), at, tz)
-    if local < scheduled:
+    if local < scheduled or (since is not None and scheduled < since):
         return None
     if record is not None and record.get("date") == f"{local:%Y-%m-%d}" and record.get("finished_at"):
         if record.get("exit_code") in NO_RETRY or record.get("trigger") == "retry":
@@ -92,10 +100,11 @@ def due(now: datetime, record: dict | None, lock_held: bool, at: time, tz: ZoneI
     return "catchup" if local - scheduled > CATCHUP_AFTER else "schedule"
 
 
-def round_due(now: datetime, rounds: tuple[time, ...], tz: ZoneInfo) -> str | None:
-    """今天最近一個已經到了、還沒過 ROUND_GRACE 的白天時間點（"YYYY-MM-DD HH:MM"），沒有就 None。"""
+def round_due(now: datetime, rounds: tuple[time, ...], tz: ZoneInfo,
+              since: datetime | None = None) -> str | None:
+    """今天最近一個已經到了、還沒過 ROUND_GRACE（且不早於 since）的白天時間點（"YYYY-MM-DD HH:MM"），沒有就 None。"""
     local = now.astimezone(tz)
-    past = [s for at in rounds if (s := datetime.combine(local.date(), at, tz)) <= local]
+    past = [s for at in rounds if (s := datetime.combine(local.date(), at, tz)) <= local and (since is None or s >= since)]
     if not past or local - max(past) > ROUND_GRACE:
         return None
     return f"{max(past):%Y-%m-%d %H:%M}"
@@ -204,6 +213,43 @@ def heartbeat(ok: bool) -> None:
         say(f"heartbeat 送不出去：{exc}")
 
 
+def _parse_stored_at(name: str, raw: object) -> time | tuple[time, ...] | None:
+    if name == "daily" and isinstance(raw, str):
+        with contextlib.suppress(ValueError):
+            return parse_hhmm(raw)
+    if name == "rounds" and isinstance(raw, list) and 0 < len(raw) <= MAX_ROUNDS and all(isinstance(x, str) for x in raw):
+        with contextlib.suppress(ValueError):
+            parsed = tuple(sorted({parse_hhmm(x) for x in raw}))
+            if 0 < len(parsed) <= MAX_ROUNDS:
+                return parsed
+    return None
+
+
+def _parse_schedule_query(raw: dict[str, list[str]]) -> tuple[dict[str, bool], dict[str, time | tuple[time, ...] | None]]:
+    if not raw or set(raw) - set(SCHEDULE_KEYS) or any(len(v) != 1 for v in raw.values()):
+        raise ValueError(f"參數只能是 {'、'.join(SCHEDULE_KEYS)}，且不可重複")
+    switches: dict[str, bool] = {}
+    times: dict[str, time | tuple[time, ...] | None] = {}
+    for k, (val,) in raw.items():
+        if k in SWITCHES:
+            if val not in ("on", "off"):
+                raise ValueError(f"{k} 只能是 on 或 off")
+            switches[k] = val == "on"
+        elif k == "daily_at":
+            times["daily"] = None if val == "default" else parse_hhmm(val)
+        elif val == "default":
+            times["rounds"] = None
+        else:
+            parts = [p.strip() for p in val.split(",")]
+            if not val.strip() or any(not p for p in parts):
+                raise ValueError("rounds_at 需為逗號分隔的 HH:MM，或 default")
+            parsed = tuple(sorted({parse_hhmm(p) for p in parts}))
+            if not 0 < len(parsed) <= MAX_ROUNDS:
+                raise ValueError(f"rounds_at 需要 1~{MAX_ROUNDS} 個時間點")
+            times["rounds"] = parsed
+    return switches, times
+
+
 class Service:
     def __init__(self, at: time, tz: ZoneInfo, check_at: time, log_dir: Path = ROOT / "logs",
                  health: Path | None = None):
@@ -225,6 +271,90 @@ class Service:
         self._worker: threading.Thread | None = None
         self.root = self.health.parent.parent  # state/ 的上一層；job 的 log 路徑相對於它
         self.job_path = self.state / "last_job.json"
+        self.schedule_path = self.state / "schedule.json"
+        self._switches = self._load_switches()
+
+    def _load_switches(self) -> dict[str, dict]:
+        default = {k: {"enabled": True, "since": None, "at": None} for k in SWITCHES}
+        try:
+            data = json.loads(self.schedule_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return default
+        if not isinstance(data, dict):
+            return default
+        out: dict[str, dict] = {}
+        for k in SWITCHES:
+            entry = data.get(k)
+            if not isinstance(entry, dict) or not isinstance(entry.get("enabled"), bool):
+                out[k] = {"enabled": True, "since": None, "at": None}
+                continue
+            since_raw = entry.get("since")
+            since: datetime | None = None
+            if isinstance(since_raw, str):
+                try:
+                    dt = datetime.fromisoformat(since_raw)
+                    since = dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
+                except ValueError:
+                    since = None
+            out[k] = {"enabled": entry["enabled"], "since": since, "at": _parse_stored_at(k, entry.get("at"))}
+        return out
+
+    def _save_switches(self) -> None:
+        payload: dict[str, dict] = {}
+        for k, v in self._switches.items():
+            item: dict = {"enabled": v["enabled"], "since": v["since"].isoformat() if v["since"] is not None else None}
+            if v["at"] is not None:
+                item["at"] = f"{v['at']:%H:%M}" if k == "daily" else [f"{t:%H:%M}" for t in v["at"]]
+            payload[k] = item
+        atomic.write_text(self.schedule_path, json.dumps(payload, ensure_ascii=False))
+
+    def switches(self) -> dict[str, bool]:
+        with self._mu:
+            return {k: self._switches[k]["enabled"] for k in SWITCHES}
+
+    def run_at(self) -> time:
+        with self._mu:
+            return self._switches["daily"]["at"] or self.at
+
+    def round_times(self) -> tuple[time, ...]:
+        with self._mu:
+            override = self._switches["rounds"]["at"]
+            return self.rounds if override is None else override
+
+    def set_switch(self, name: str, enabled: bool) -> dict[str, bool]:
+        if name not in SWITCHES:
+            raise ValueError(f"開關只能是 {'、'.join(SWITCHES)}，收到「{name}」")
+        enabled = bool(enabled)
+        with self._mu:
+            cur = self._switches[name]
+            if cur["enabled"] != enabled:
+                if enabled:
+                    cur["since"] = datetime.now(timezone.utc)
+                cur["enabled"] = enabled
+                self._save_switches()
+            return {k: self._switches[k]["enabled"] for k in SWITCHES}
+
+    def set_time(self, name: str, value: time | tuple[time, ...] | list[time] | None) -> None:
+        if name not in SWITCHES:
+            raise ValueError(f"開關只能是 {'、'.join(SWITCHES)}，收到「{name}」")
+        parsed: time | tuple[time, ...] | None
+        if value is None:
+            parsed = None
+        elif name == "daily":
+            if not isinstance(value, time):
+                raise ValueError("daily 的時間必須是 datetime.time 或 None")
+            parsed = value
+        else:
+            if not isinstance(value, (tuple, list)) or any(not isinstance(t, time) for t in value):
+                raise ValueError("rounds 的時間必須是 datetime.time 的序列或 None")
+            parsed = tuple(sorted(set(value)))
+            if not 0 < len(parsed) <= MAX_ROUNDS:
+                raise ValueError(f"rounds 需要 1~{MAX_ROUNDS} 個時間點")
+        with self._mu:
+            cur = self._switches[name]
+            cur["at"] = parsed
+            cur["since"] = datetime.now(timezone.utc)
+            self._save_switches()
 
     def start(self, trigger: str, first: str | None = None, job: dict | None = None) -> dict | None:
         """背景跑一次；已經在跑（這個服務或別的程序）就回 None。first：從哪一步開始（沒給就依 trigger 決定）。
@@ -324,10 +454,14 @@ class Service:
                 self.current = None
 
     def status(self) -> dict:
-        nxt = next_run_at(datetime.now(timezone.utc), self.at, self.tz).isoformat() if self.scheduled else None
+        switches = self.switches()
+        at, rounds = self.run_at(), self.round_times()
+        nxt = (next_run_at(datetime.now(timezone.utc), at, self.tz).isoformat()
+               if self.scheduled and switches["daily"] else None)
         current = self.current
-        return {"state": "running" if current else "idle", "scheduled": self.scheduled, "run_at": f"{self.at:%H:%M}",
-                "rounds": [f"{r:%H:%M}" for r in self.rounds],
+        return {"state": "running" if current else "idle", "scheduled": self.scheduled, "switches": switches,
+                "run_at": f"{at:%H:%M}", "run_at_default": f"{self.at:%H:%M}",
+                "rounds": [f"{r:%H:%M}" for r in rounds], "rounds_default": [f"{r:%H:%M}" for r in self.rounds],
                 "next_run_at": nxt, "current": current, "last": daily.read_record(), "job": self.last_job()}
 
     def last_job(self) -> dict | None:
@@ -377,18 +511,33 @@ class Service:
         self.backup(now)
         if check_due(now, auth_health.read(self.health), self.check_at, self.tz):
             self.check_auth()  # 同步跑：同一輪要開始的 pipeline 排在它後面
-        if self.current is None and (action := due(now, daily.read_record(), lock_held(), self.at, self.tz)) not in (None, "busy"):
+        with self._mu:
+            daily_on, daily_since = self._switches["daily"]["enabled"], self._switches["daily"]["since"]
+            rounds_on, rounds_since = self._switches["rounds"]["enabled"], self._switches["rounds"]["since"]
+            at = self._switches["daily"]["at"] or self.at
+            rounds = self.rounds if self._switches["rounds"]["at"] is None else self._switches["rounds"]["at"]
+        if daily_on and self.current is None and (
+            action := due(now, daily.read_record(), lock_held(), at, self.tz, since=daily_since)
+        ) not in (None, "busy"):
             self.start(action)
-        if self.current is None and (slot := round_due(now, self.rounds, self.tz)) not in (None, self.round_slot):
+        if rounds_on and self.current is None and (
+            slot := round_due(now, rounds, self.tz, rounds_since)
+        ) not in (None, self.round_slot):
             job = {"id": secrets.token_hex(6), "requested_at": daily.now_iso(), "kind": "round", "trigger": "schedule"}
             if self.start_job(job) is not None:
                 self.round_slot = slot
 
     def loop(self) -> None:
         if self.scheduled:
-            say(f"下次執行：{next_run_at(datetime.now(timezone.utc), self.at, self.tz):%Y-%m-%d %H:%M %Z}")
-            if self.rounds:
-                say(f"白天累積：{'、'.join(f'{r:%H:%M}' for r in self.rounds)}")
+            switches = self.switches()
+            at, rounds = self.run_at(), self.round_times()
+            if switches["daily"]:
+                say(f"下次執行：{next_run_at(datetime.now(timezone.utc), at, self.tz):%Y-%m-%d %H:%M %Z}")
+            if rounds and switches["rounds"]:
+                say(f"白天累積：{'、'.join(f'{r:%H:%M}' for r in rounds)}")
+            off = [k for k in SWITCHES if not switches[k]]
+            if off:
+                say(f"排程開關已暫停：{'、'.join(off)}（state/schedule.json）")
         else:
             say("排程關閉（NEWSLETTER_SCHEDULE=off），只接受 POST /run 與 POST /job")
         while not self.stop.is_set():
@@ -424,10 +573,32 @@ class Handler(BaseHTTPRequestHandler):
         else:
             self._send(404, {"error": "not found"})
 
+    def _post_schedule(self, service: Service, raw_query: str) -> None:
+        if not service.scheduled:
+            self._send(403, {"error": "排程已由 NEWSLETTER_SCHEDULE=off 關閉，無法修改排程"})
+            return
+        try:
+            switches, times = _parse_schedule_query(parse_qs(raw_query, keep_blank_values=True))
+        except ValueError as exc:
+            self._send(400, {"error": str(exc)})
+            return
+        for k, enabled in switches.items():
+            service.set_switch(k, enabled)
+        for k, value in times.items():
+            service.set_time(k, value)
+        self._send(200, {
+            "switches": service.switches(),
+            "run_at": f"{service.run_at():%H:%M}",
+            "rounds": [f"{r:%H:%M}" for r in service.round_times()],
+        })
+
     def do_POST(self) -> None:
         url = urlsplit(self.path)
         query = parse_qs(url.query)
         service: Service = self.server.service  # type: ignore[attr-defined]
+        if url.path == "/schedule":
+            self._post_schedule(service, url.query)
+            return
         job = {"id": secrets.token_hex(6), "requested_at": daily.now_iso()}
         if url.path == "/run":
             step = query.get("from", ["collect"])[0]
