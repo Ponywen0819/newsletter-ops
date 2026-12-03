@@ -3,7 +3,7 @@ import { Link, useParams, useSearchParams } from 'react-router-dom'
 import { api, ApiError } from '../api'
 import { EXTERNAL } from '../components/Inline'
 import { entityPath, KgView, TYPE_LABEL } from '../components/KgView'
-import { Loading, Notice } from '../components/Notice'
+import { Loading, Notice } from '@ponywen0819/ui-kit'
 import { useDocumentTitle, useFetch, useRecovered } from '../hooks'
 
 // 知識圖譜的三頁。只在線上能用（不進離線副本），整組在 App.tsx 裡 lazy 載入，不加重晨報本身。

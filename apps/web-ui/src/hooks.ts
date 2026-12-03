@@ -1,39 +1,10 @@
-import { useEffect, useState, useSyncExternalStore } from 'react'
+import { useEffect, useSyncExternalStore } from 'react'
 import { getRecoveries, getStatus, subscribe, type Status } from './connectivity'
 import { flush } from './feedbackQueue'
 import { adoptBackgroundRecord, sync } from './sync'
 
-export interface Fetched<T> {
-  data?: T
-  error?: Error
-  loading: boolean
-}
-
-/** deps 變了就重新載入；前一次還沒回來的結果會被丟掉，不會蓋掉新的。 */
-export function useFetch<T>(load: () => Promise<T>, deps: readonly unknown[]): Fetched<T> {
-  const [state, setState] = useState<Fetched<T>>({ loading: true })
-  /* oxlint-disable react-hooks/exhaustive-deps -- deps 由呼叫端給 */
-  useEffect(() => {
-    let live = true
-    // oxlint-disable-next-line react/set-state-in-effect -- 換 deps 時要先回到載入中
-    setState({ loading: true })
-    load().then(
-      (data) => live && setState({ data, loading: false }),
-      (error: unknown) => live && setState({ error: error instanceof Error ? error : new Error(String(error)), loading: false }),
-    )
-    return () => {
-      live = false
-    }
-  }, deps)
-  /* oxlint-enable react-hooks/exhaustive-deps */
-  return state
-}
-
-export function useDocumentTitle(title: string): void {
-  useEffect(() => {
-    document.title = title
-  }, [title])
-}
+// 通用的 hook 在 ui-kit；這裡只放跟晨報的連線、同步有關的
+export { useDocumentTitle, useFetch, type Fetched } from '@ponywen0819/ui-kit'
 
 /** 連線狀態（見 connectivity.ts）：離線、連不上伺服器、Access 登入逾時。 */
 export function useConnectivity(): Status {
@@ -53,6 +24,7 @@ export function useOfflineSync(): void {
   }, [])
   useEffect(() => {
     void flush().finally(() => void sync(true)) // 先補送離線時的標記，副本才會拿到最新的 marks
+    // oxlint-disable-next-line react/exhaustive-effect-dependencies -- 恢復連線（recovered 變了）就要再同步一次
   }, [recovered])
   useEffect(() => {
     const onVisible = () => document.visibilityState === 'visible' && void sync()
