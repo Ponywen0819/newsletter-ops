@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { api, AuthExpiredError } from './api'
+import { api, ApiError, AuthExpiredError } from './api'
 import { mockFetch } from './test/fetchMock'
+import type { AskEvent } from './types'
 
 const today = { date: '2026-09-28', latest: '2026-09-28', report: null, marks: {} }
 const READS = [
@@ -99,6 +100,71 @@ describe('不經過閘門的請求：行為不變', () => {
     await api.feedback('abc', '+')
     await expect(api.auth.test()).rejects.toThrow() // 沒有路由 → 404，不是 AuthExpiredError 也不是快取
     expect(paths(net)).not.toContain('/api/heartbeat')
+    expect(match).not.toHaveBeenCalled()
+  })
+})
+
+describe('晨報追問 API（askStream／asks）', () => {
+  it('askStream：能處理被切開在不同 chunk 的 SSE 事件與多位元組 UTF-8', async () => {
+    const encoder = new TextEncoder()
+    const full = encoder.encode(
+      `data: {"type":"start","id":"a1"}\n\ndata: {"type":"status","text":"搜尋：台積電"}\n\ndata: {"type":"text","text":"草稿"}\n\ndata: {"type":"done","id":"a1","answer":"完成","blocks":[{"type":"paragraph","inline":[{"type":"text","text":"完成"}]}],"sources":[]}\n\n`,
+    )
+    // 故意在 UTF-8 字元與事件邊界中間切開
+    const chunks = [full.slice(0, 15), full.slice(15, 55), full.slice(55, 62), full.slice(62, 110), full.slice(110)]
+    const stream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        for (const chunk of chunks) controller.enqueue(chunk)
+        controller.close()
+      },
+    })
+    const fetchMock = vi.fn(async () => new Response(stream, { status: 200, headers: { 'Content-Type': 'text/event-stream' } }))
+    vi.stubGlobal('fetch', fetchMock)
+
+    const events: AskEvent[] = []
+    await api.askStream({ question: '發生什麼事？', date: '2026-09-28' }, (ev) => events.push(ev))
+
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+    expect(events).toEqual([
+      { type: 'start', id: 'a1' },
+      { type: 'status', text: '搜尋：台積電' },
+      { type: 'text', text: '草稿' },
+      { type: 'done', id: 'a1', answer: '完成', blocks: [{ type: 'paragraph', inline: [{ type: 'text', text: '完成' }] }], sources: [] },
+    ])
+  })
+
+  it('askStream：非 2xx 回傳 JSON error 時丟出 ApiError', async () => {
+    mockFetch({
+      'POST /api/ask': () => ({ status: 409, json: { error: '另一個追問進行中' } }),
+    })
+    await expect(api.askStream({ question: '測試' }, () => {})).rejects.toMatchObject({
+      name: 'ApiError',
+      status: 409,
+      message: '另一個追問進行中',
+    })
+
+    mockFetch({
+      'POST /api/ask': () => ({ status: 503, json: { error: 'worker 連不上' } }),
+    })
+    let caught: unknown
+    try {
+      await api.askStream({ question: '測試' }, () => {})
+    } catch (err) {
+      caught = err
+    }
+    expect(caught).toBeInstanceOf(ApiError)
+    expect((caught as ApiError).status).toBe(503)
+    expect((caught as ApiError).message).toBe('worker 連不上')
+  })
+
+  it('asks：直接打 GET /api/asks?date=…，不經 heartbeat 與快取', async () => {
+    const match = stubCaches({})
+    const net = mockFetch({
+      'GET /api/asks?date=2026-09-28': () => ({ json: { date: '2026-09-28', asks: [] } }),
+    })
+    const res = await api.asks('2026-09-28')
+    expect(res).toEqual({ date: '2026-09-28', asks: [] })
+    expect(paths(net)).toEqual(['/api/asks?date=2026-09-28'])
     expect(match).not.toHaveBeenCalled()
   })
 })

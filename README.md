@@ -14,10 +14,11 @@ monorepo，用 [Nx](https://nx.dev/) 管所有模組（不分語言）的任務�
 ```
 shared ◄── llm ◄─┬── collect
    ▲             ├── writer
+   │             ├── ask
    │             └── web-server ◄┄┄ web-ui    web-ui 不 import 任何模組，只呼叫 web-server 的 API
    └────── notify
 
-worker ──▶ shared、collect、writer、notify      apps/：網頁以外的常駐服務；沒有任何成員依賴它
+worker ──▶ shared、collect、writer、ask、notify  apps/：網頁以外的常駐服務；沒有任何成員依賴它
 ```
 
 collect 與 writer 互不依賴：蒐集只寫 `data/curated/<date>.json`，寫報告只讀它。
@@ -28,6 +29,7 @@ collect 與 writer 互不依賴：蒐集只寫 `data/curated/<date>.json`，寫�
 | [packages/llm/](packages/llm/) | `newsletter-llm` | Python | Claude Agent SDK 的共用執行器：OAuth 認證、只開指定工具、失敗分類、用量紀錄。唯一的第三方依賴 `claude-agent-sdk` 在這裡 | [README](packages/llm/README.md) |
 | [packages/collect/](packages/collect/) | `newsletter-collect` | Python | 蒐集：RSS／Atom／arXiv 抓取 → 整理評分 → LLM 搜尋補 RSS 弱的主題（程式驗收）→ 補原文 → 同一件事的別家報導，產出 curated JSON | [README](packages/collect/README.md) |
 | [packages/writer/](packages/writer/) | `newsletter-writer` | Python | 寫報告：Claude 依 skill 把 curated JSON 寫成 `reports/<date>.md` 並驗收；不上網、**不認得 email** | [README](packages/writer/README.md) |
+| [packages/ask/](packages/ask/) | `newsletter-ask` | Python | 晨報追問：針對晨報與網路新查資料回答問題，串流輸出事件並記錄 `state/asks.jsonl` | [README](packages/ask/README.md) |
 | [packages/notify/](packages/notify/) | `newsletter-notify` | Python | 外圍：報告 → email → 寄出；之後加別的通知管道放這裡 | [README](packages/notify/README.md) |
 | [apps/web-server/](apps/web-server/) | `newsletter-web-server` | Python | 晨報網頁的後端 JSON API（指令 `newsletter-web`），並提供 web-ui 的建置結果；依賴 `llm` 只為了驗證 OAuth token | [README](apps/web-server/README.md) |
 | [apps/web-ui/](apps/web-ui/) | `newsletter-web-ui` | TypeScript | 晨報網頁的前端：Vite + React PWA | [README](apps/web-ui/README.md) |

@@ -318,3 +318,39 @@ export interface OpsConfig {
   sources: SourceFile[]
   interests: string | null
 }
+
+/* ---------- 晨報追問（POST /api/ask、GET /api/asks） ---------- */
+
+export type AskErrorKind = 'invalid' | 'limit' | 'auth' | 'quota' | 'timeout' | 'failed'
+
+export interface AskRequest {
+  question: string
+  quote?: string
+  uids?: string[]
+  date?: string
+}
+
+export type AskEvent =
+  | { type: 'start'; id: string }
+  | { type: 'status'; text: string }
+  | { type: 'text'; text: string }
+  | { type: 'done'; id: string; answer: string; blocks: Block[]; sources: Report['sources'] }
+  | { type: 'error'; kind: AskErrorKind; message: string }
+
+export interface AskRecord {
+  id: string
+  at: string
+  question: string
+  quote?: string
+  uids?: string[]
+  status: 'ok' | 'error'
+  kind?: AskErrorKind
+  answer: string
+  blocks: Block[]
+  sources: Report['sources']
+}
+
+export interface AsksPayload {
+  date: string
+  asks: AskRecord[]
+}

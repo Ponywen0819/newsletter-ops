@@ -7,6 +7,7 @@ import pytest
 from newsletter_llm import runner
 from newsletter_llm.runner import (
     EXIT_AUTH, EXIT_QUOTA, FAST_MODEL, Usage, agent_env, ask_json, failure, main, parse_json_object, pick_auth, probe, run,
+    scoped,
 )
 from newsletter_shared import auth_store
 
@@ -81,6 +82,44 @@ def test_run_aborts_on_api_key(monkeypatch):
     u.feed(init("none"))
     u.feed(OK)
     assert failure(u, None) is None
+
+
+def test_run_on_message_and_exception(monkeypatch, capsys):
+    """on_message 每則訊息都會收到；callback 丟例外時印到 stderr、不中斷執行。"""
+    text_msg = sdk.AssistantMessage(content=[sdk.TextBlock("hi")], model="m", message_id="m1")
+
+    async def q(prompt, options):
+        yield text_msg
+        yield OK
+
+    monkeypatch.setattr(sdk, "query", q)
+    seen = []
+    usage, error, _ = run("p", tools=[], max_turns=2, token="tok", tag="t", on_message=seen.append)
+    assert seen == [text_msg, OK] and usage.result is OK and error is None
+
+    received = []
+
+    def flaky(msg):
+        received.append(msg)
+        if msg is text_msg:
+            raise RuntimeError("callback boom")
+
+    usage, error, _ = run("p", tools=[], max_turns=2, token="tok", tag="t", on_message=flaky)
+    assert received == [text_msg, OK] and usage.result is OK and error is None
+    assert "on_message" in capsys.readouterr().err
+
+
+def test_scoped(tmp_path):
+    """一般目錄只回相對規則；symlink 連到外面時補上解析後的絕對路徑。"""
+    root, vol = tmp_path / "app", tmp_path / "vol"
+    (root / "plain").mkdir(parents=True)
+    (vol / "data").mkdir(parents=True)
+    assert scoped("Read", "plain", root) == ["Read(./plain/**)"]
+    try:
+        (root / "data").symlink_to(vol / "data", target_is_directory=True)
+    except OSError as exc:
+        pytest.skip(f"無法建立 symlink：{exc}")
+    assert scoped("Read", "data", root) == ["Read(./data/**)", f"Read(/{(vol / 'data').resolve()}/**)"]
 
 
 # 失敗分類與認證

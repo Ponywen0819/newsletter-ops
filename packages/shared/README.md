@@ -6,7 +6,8 @@
 src/newsletter_shared/
   __init__.py            資料根目錄 ROOT（環境變數 NEWSLETTER_ROOT，沒設就是工作目錄）與報告日期 tz()／today()（config.json 的 timezone）；每日流程的四步 PIPELINE_STEPS（worker 與 web-server 共用）；其他模組一律從這裡取
   report_data.py         報告 Markdown → 結構化資料：報告格式（SKILL.md 規定的子集）唯一的解析與驗證者，網頁與 email 共用
-                         （newsletter-report-check 用它驗證 reports/<date>.md）
+                         （newsletter-report-check 用它驗證 reports/<date>.md）；parse_markdown 解析一般 Markdown（追問回答用）
+  asks.py                晨報追問紀錄（state/asks.jsonl）：加鎖 append 與依日期讀取
   lock.py                跨程序檔案鎖 locked(path, timeout)：多個服務讀寫同一個檔案時一律從這裡排隊
   feedback.py            回饋標記格式、從報告收集人工標記（newsletter-feedback）
   metrics.py             量測層：debug 開啟時記錄各階段耗時與 Claude token 用量（newsletter-metrics）
@@ -42,6 +43,7 @@ with lock.locked(path, timeout=0):    # 搶不到就丟 lock.LockBusy；給「�
   | --- | --- | --- |
   | `state/feedback.jsonl` | web、`newsletter-feedback` | `locked`（讀＋append） |
   | `state/kg_flags.jsonl` | web、`newsletter-kg --flag`（寫）、writer 的 KG（讀） | `locked`（`kg_flags.py`） |
+  | `state/asks.jsonl` | 晨報追問（讀、append） | `locked`（`asks.py`） |
   | KG（Postgres，`state/kg.lock`） | writer 的 KG（寫）、web 的脈絡圖（讀） | writer：`locked(state/kg)`（萃取、比對、重建、匯入）；web 用 Postgres 唯讀連線（`kg_store.open_readonly`），不需等待寫入鎖 |
   | `state/oauth_token.json` | web（存／刪）、llm（讀） | `locked`（存／刪）；讀不鎖，靠原子替換 |
   | `state/auth_health.json` | worker、web（寫）、web（讀） | 沒有（整檔原子替換，最後寫的算數） |

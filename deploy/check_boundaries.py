@@ -27,9 +27,10 @@ MEMBERS = {
     "llm": (ROOT / "packages" / "llm", {"shared"}),
     "collect": (ROOT / "packages" / "collect", {"shared", "llm"}),
     "writer": (ROOT / "packages" / "writer", {"shared", "llm"}),
+    "ask": (ROOT / "packages" / "ask", {"shared", "llm"}),
     "notify": (ROOT / "packages" / "notify", {"shared"}),
     "web-server": (ROOT / "apps" / "web-server", {"shared", "llm"}),
-    "worker": (ROOT / "apps" / "worker", {"shared", "collect", "writer", "notify"}),
+    "worker": (ROOT / "apps" / "worker", {"shared", "collect", "writer", "ask", "notify"}),
 }
 # 非 Python 模組：id → 目錄；不能被 Python import
 NODE_MODULES = {

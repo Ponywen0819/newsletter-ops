@@ -10,6 +10,7 @@ import './styles/feedback-page.css'
 import './styles/report-list.css'
 import './styles/auth.css'
 import './styles/reader.css'
+import './styles/ask.css'
 import './styles/kg.css'
 import './styles/ops.css'
 

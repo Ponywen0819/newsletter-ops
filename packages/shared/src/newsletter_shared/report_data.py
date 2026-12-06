@@ -179,17 +179,27 @@ class _ReportParser:
             self.block(line)
 
 
-def parse_report(markdown: str) -> dict:
+def _parse(markdown: str) -> tuple[_ReportParser, list[dict]]:
     p = _ReportParser()
     for line in markdown.splitlines():
         p.feed(line)
+    seen: set[str] = set()
+    sources = [{"title": t, "url": u} for t, u in p.links if not (u in seen or seen.add(u))]
+    return p, sources
+
+
+def parse_markdown(markdown: str) -> dict:
+    """一般 Markdown → {"blocks", "sources"}，不要求今日頭條與 subject（追問回答用）。"""
+    p, sources = _parse(markdown)
+    return {"blocks": p.blocks, "sources": sources}
+
+
+def parse_report(markdown: str) -> dict:
+    p, sources = _parse(markdown)
     if not p.headline:
         raise ValueError("找不到「> **今日頭條：** …」那一行")
     if not p.subject:
         raise ValueError("找不到 <!-- subject: … --> 註解")
-
-    seen: set[str] = set()
-    sources = [{"title": t, "url": u} for t, u in p.links if not (u in seen or seen.add(u))]
     return {"title": p.title, "subject": p.subject, "headline": p.headline, "blocks": p.blocks, "sources": sources}
 
 

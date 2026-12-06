@@ -10,6 +10,7 @@ src/newsletter_web_server/
   web.py       入口：參數、啟動伺服器
   server.py    HTTP：路由、靜態檔；Site 把 reports 與 auth 組起來給 Handler 用
   reports.py   晨報與回饋的讀寫
+  asks.py      晨報追問的 SSE 轉發與歷史讀取
   auth.py      OAuth token 的驗證、儲存、定時檢查
   errors.py    NotFound、ApiError
 tests/         pytest（真的 HTTP 伺服器＋暫存目錄，不呼叫 Claude）
@@ -47,6 +48,7 @@ uv run --project apps/web-server newsletter-web               # 晨報網頁，�
   狀態與手動執行直接呼叫 worker 的 HTTP 介面（`NEWSLETTER_WORKER_URL`，預設 `http://127.0.0.1:8790`；compose 設成 `http://worker:8790`，web 與 worker 同在 `be` 網路）。
   所以「誰能讓 worker 跑東西」的關卡是閘門：`/api/ops*` 跟 `/api/auth*` 一樣只有區網入口開得到。
   最近一次手動執行的結果（`state/last_job.json`）與 log 從共用 volume 讀，worker 停了也看得到。設定只讀不寫：`config/` 跟著映像走，改設定要改 repo 再部署。
+- **`/api/ask`（晨報追問）**：經 Tunnel 也能用（使用者選擇信任入口閘門的 Access 驗證），額度用量由 `packages/ask` 的每日上限（`config.json` 的 `ask.daily_limit`）控制。SSE 回應帶 `X-Accel-Buffering: no`，讓前置 nginx 關閉緩衝即時推送事件。
 - **驗證結果**：定時驗證在 worker（每天 07:30，見 [worker/README.md](../worker/README.md)），這裡不開定時器。
   `/auth` 貼上 token（通過時）與「測試連線」的結果也寫進同一個 `state/auth_health.json`，刪除 token 時一起刪掉。
   `GET /api/auth-health` 讀這個檔：檔案不存在是 `unknown`／`unchecked`（不顯示橫幅），超過 26 小時沒更新是 `unknown`／`stale`（worker 可能停了，不再說正常）。`state`：
@@ -62,7 +64,9 @@ API 都是 JSON，型別見 `apps/web-ui/src/types.ts`：
 | `GET /api/heartbeat` | `{ok}` | 連線偵測，不讀檔、不寫入（見 [ui/README.md](../web-ui/README.md)「PWA」） |
 | `GET /api/today` | `{date, latest, report, marks, flags, run}`（有晨報時另有 `prev, next`） | 當日晨報；還沒產出時 `report` 是 null，有舊晨報時另附 `fallback`（最新一份，格式同 `/api/reports/<date>`），首頁直接顯示它。`run` 是當天的 `state/last_run.json`（`trigger, started_at, finished_at, exit_code, step`），今天還沒跑是 null |
 | `GET /api/reports` | `{reports: [{date, headline}]}` | 歷史列表，新到舊 |
-| `GET /api/feedback-stats` | `{total, groups: {source, topic, keyword: [{name, pos, neg}]}}` | `newsletter-feedback --stats` 的網頁版；每則只算最後一筆、取消的不算，則數多的在前 |
+| `GET /api/feedback-stats` | `{total, groups: {source, topic, keyword: [{name, pos, neg}]}, asked: [{name, count}]}` | `newsletter-feedback --stats` 的網頁版；每則只算最後一筆、取消的不算，則數多的在前；`asked` 為 `state/asks.jsonl` 中成功追問依主題計數，多的在前 |
+| `POST /api/ask` | `text/event-stream`（`data: <事件 JSON>\n\n`） | 轉發原始 JSON body（1～16384 bytes，含字串 `question`）至 worker `POST /ask`，逐行轉為 SSE 串流（帶 `X-Accel-Buffering: no`）。連不上 worker 503、忙線 409、其他錯誤 502 |
+| `GET /api/asks?date=YYYY-MM-DD` | `{date, asks: [{id, at, question, quote, uids, status, kind?, answer, blocks, sources}]}` | 讀取指定日期的追問紀錄（`state/asks.jsonl`），答案以 `report_data.parse_markdown` 解析；缺 `date` 或格式錯誤 400 |
 | `GET /api/search?q=` | `{q, results: [{date, text}], truncated}` | 所有晨報裡含 `q` 的行（不分大小寫，去掉 Markdown 與 mark；空白分開的多個詞要都有），新到舊最多 50 筆；`q` 最多 100 字 |
 | `GET /api/reports/<date>` | `{date, report, marks, flags, prev, next}` | `report` 是 `report_data.parse_report()` 的結構；`flags` 是標了事實有誤的 uid（`{uid: "wrong"}`）；`prev`／`next` 是前一份（更舊）／下一份（更新）的日期，沒有是 null |
 | `GET /api/feedback/<uid>` | `{uid, date, title, mark}` | email 確認頁用，只讀 |
