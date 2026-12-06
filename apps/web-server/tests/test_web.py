@@ -467,9 +467,14 @@ def test_feedback(req, site: Site, root: Path, shell: str, uids: tuple[str, str,
     assert marks() == {uid_b: "-", uid_c: "+"}
 
     # 統計：每個 uid 只算最後一筆、取消的不算；uid_c 最後是 ++、f… 是 +、uid_b 是 -
+    from newsletter_shared import asks as shared_asks
+    shared_asks.append(root, {"id": "a1", "status": "ok", "topics": ["ai-research", "semiconductor"]})
+    shared_asks.append(root, {"id": "a2", "status": "ok", "topics": ["semiconductor"]})
+    shared_asks.append(root, {"id": "a3", "status": "error", "topics": ["world"]})
     stats = get("/api/feedback-stats")[1]
     assert stats["total"] == 3, stats
     assert stats["groups"]["topic"][0] == {"name": "未知", "pos": 2, "neg": 1}, stats
+    assert stats["asked"] == [{"name": "semiconductor", "count": 2}, {"name": "ai-research", "count": 1}], stats
 
     # email 連結的確認頁：GET 只讀，絕不寫入；標題來自 curated，沒有就空字串；mark 是目前的標記
     before = site.reports.feedback_path.read_text(encoding="utf-8")

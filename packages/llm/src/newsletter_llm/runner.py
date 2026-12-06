@@ -18,6 +18,8 @@ import os
 import sys
 import time
 import traceback
+from collections.abc import Callable
+from pathlib import Path
 
 from newsletter_shared import ROOT, auth_store, metrics
 
@@ -196,11 +198,27 @@ def auth_check(from_env: bool) -> int:
     return 0 if result["ok"] else {"auth": EXIT_AUTH, "quota": EXIT_QUOTA}.get(result["kind"], 1)
 
 
-async def _query(prompt: str, options, usage: Usage, tag: str) -> None:
+def scoped(tool: str, rel: str, root: Path) -> list[str]:
+    """`./rel/**` 加上解析 symlink 後的絕對路徑：容器裡 data/、reports/、state/ 連到 volume，
+    在 cwd 之外，只寫相對規則對不上（cwd 外的讀寫預設拒絕）。"""
+    rules = [f"{tool}(./{rel}/**)"]
+    real = (root / rel).resolve()
+    if real != root.resolve() / rel:
+        rules.append(f"{tool}(/{real}/**)")  # 規則裡 // 開頭是絕對路徑
+    return rules
+
+
+async def _query(prompt: str, options, usage: Usage, tag: str,
+                 on_message: Callable[[object], None] | None = None) -> None:
     async for msg in sdk.query(prompt=prompt, options=options):
         usage.feed(msg)
         if uses_api_key(usage):  # 一開始就停，不要讓整次執行用 API key 計費
             raise ApiKeyInUse(f"SDK 正在使用 API key（來源：{usage.api_key_source}）")
+        if on_message is not None:
+            try:
+                on_message(msg)
+            except Exception as exc:
+                print(f"[{tag}] on_message 例外：{type(exc).__name__}: {exc}", file=sys.stderr)
         if isinstance(msg, sdk.AssistantMessage):
             if msg.error:
                 print(f"[{tag}] API 錯誤：{msg.error}", file=sys.stderr)
@@ -209,8 +227,8 @@ async def _query(prompt: str, options, usage: Usage, tag: str) -> None:
                     print(f"[{tag}] {brief(block)}", file=sys.stderr)
 
 
-def run(prompt: str, *, tools: list[str], max_turns: int, token: str, tag: str,
-        **options) -> tuple[Usage, str | None, float]:
+def run(prompt: str, *, tools: list[str], max_turns: int, token: str, tag: str,  # noqa: PLR0913
+        on_message: Callable[[object], None] | None = None, **options) -> tuple[Usage, str | None, float]:
     """跑一次 agent，回傳 (usage, SDK 例外, 耗時秒數)。只開 tools 裡的工具，其餘的 agent 看不到也用不了。
     options 疊在預設上（例如帶範圍的 allowed_tools、disallowed_tools、mcp_servers）。
     dontAsk 下沒被 allow 的直接拒絕，但 cwd 內的讀取預設就放行，要擋得寫 disallowed_tools。"""
@@ -227,7 +245,7 @@ def run(prompt: str, *, tools: list[str], max_turns: int, token: str, tag: str,
     })
     usage, error, t0 = Usage(), None, time.monotonic()
     try:
-        asyncio.run(_query(prompt, options, usage, tag))
+        asyncio.run(_query(prompt, options, usage, tag, on_message))
     except Exception as exc:
         # 結果是錯誤時（例如超過 max_turns）SDK 會在吐出 ResultMessage 之後丟一般 Exception，
         # 所以不能只接 ClaudeSDKError；已收到的用量照樣留著。

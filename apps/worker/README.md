@@ -2,7 +2,7 @@
 
 網頁以外的常駐服務：每日排程與補跑，以及每日流程的編排（蒐集 → 寫報告 → render → 寄信，整條包在一把防重疊的鎖裡）。專案全貌見[根目錄 README](../../README.md)。
 
-站在依賴圖最上層：依賴 `shared`、`collect`、`writer`、`notify`，**沒有任何成員可以依賴它**（放在 `apps/` 的模組都是這樣，`deploy/check_boundaries.py` 檢查）。
+站在依賴圖最上層：依賴 `shared`、`collect`、`writer`、`ask`、`notify`，**沒有任何成員可以依賴它**（放在 `apps/` 的模組都是這樣，`deploy/check_boundaries.py` 檢查）。
 `collect`、`writer`、`notify` 彼此不認得，只透過檔案交接（curated JSON → 報告 → email）；把它們依序串起來是這裡的事。純標準庫。
 
 ```
@@ -93,6 +93,7 @@ npx nx run worker:start --port 9000      # 參數直接接在後面
 | `POST /schedule?daily=on\|off&rounds=on\|off&daily_at=HH:MM\|default&rounds_at=HH:MM,…\|default` | 200 `{switches, run_at, rounds}`；四個參數至少給一個、不可重複鍵或夾雜其他鍵，時間格式錯誤或 `rounds_at` 空白／超過 12 個一律 400 且不改任何狀態。`default` 恢復環境變數預設；改到今天已過的時間今天不補跑。測試區（`NEWSLETTER_SCHEDULE=off`）回 403 |
 | `POST /job?kind=<工作>` | 見下面「手動的工作」 |
 | `POST /run[?from=<步驟>]` | 202 `{started_at, id}`；已經在跑（這裡或別的程序握著鎖）回 409。不收 body。`from`（collect／write／render／send，預設 collect）從那一步開始，前面的產出要今天已經有；send 會從 render 起；其他值回 400 |
+| `POST /ask` | 收 `application/json` body（1～16384 bytes，不合法 400、過大 413），轉給 `python -m newsletter_ask` 並以 `application/x-ndjson` 逐行串流回傳事件。同時只跑一個（否則 409），不握 pipeline 鎖（跑每日流程時也能問），單次時限 `ASK_TIMEOUT`（300 秒） |
 
 沒有登入，靠網路隔離：compose 不 publish 這個 port，`be` 網路只有 `worker` 與 `web`（web 的 `/ops` 只有區網入口開得到）；systemd 版綁 `127.0.0.1`（見 [deploy/README.md](../../deploy/README.md)）。
 輸出進 `logs/<YYYY-MM>.log`（月份以開始時間為準），服務自己的訊息印 stdout；失敗時附上這次 log 的最後 20 行。

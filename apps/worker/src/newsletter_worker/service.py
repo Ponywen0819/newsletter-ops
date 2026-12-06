@@ -63,6 +63,8 @@ AUTH_EXIT = {5: "auth", 6: "quota"}  # newsletter-write 的授權失敗／額度
 RETRY_AFTER = timedelta(minutes=30)  # 暫時性失敗（網路、來源掛掉）等這麼久重跑一次
 NO_RETRY = {0, daily.EXIT_STOPPED, *AUTH_EXIT}  # 重跑也沒用、或是人要它停的
 REMIND_DAYS = {30, 14, 7, 3, 1, 0, -1}  # token 剩這幾天時寄提醒；-1＝過期後第一天
+ASK_TIMEOUT = 300  # 追問單次執行時限（秒）
+ASK_MAX_BODY = 16384  # POST /ask body 上限（bytes）
 SWITCHES = ("daily", "rounds")  # 執行期可暫停／改時間的排程項目（存 state/schedule.json）
 MAX_ROUNDS = 12  # 白天累積時間點上限
 SCHEDULE_KEYS = (*SWITCHES, "daily_at", "rounds_at")
@@ -271,8 +273,28 @@ class Service:
         self._worker: threading.Thread | None = None
         self.root = self.health.parent.parent  # state/ 的上一層；job 的 log 路徑相對於它
         self.job_path = self.state / "last_job.json"
+        self.ask_cmd: list[str] = [sys.executable, "-m", "newsletter_ask"]
+        self.asking = False
+        self._ask_mu = threading.Lock()
+        self._ask_proc: subprocess.Popen[bytes] | None = None
         self.schedule_path = self.state / "schedule.json"
         self._switches = self._load_switches()
+
+    def acquire_ask(self) -> bool:
+        with self._ask_mu:
+            if self.asking:
+                return False
+            self.asking = True
+            return True
+
+    def set_ask_proc(self, proc: subprocess.Popen[bytes] | None) -> None:
+        with self._ask_mu:
+            self._ask_proc = proc
+
+    def release_ask(self) -> None:
+        with self._ask_mu:
+            self._ask_proc = None
+            self.asking = False
 
     def _load_switches(self) -> dict[str, dict]:
         default = {k: {"enabled": True, "since": None, "at": None} for k in SWITCHES}
@@ -547,6 +569,11 @@ class Service:
     def shutdown(self) -> None:
         """送停止給執行中的子程序並等它收尾（被打斷的紀錄由 run_pipeline 寫）。"""
         self.stop.set()
+        with self._ask_mu:
+            proc = self._ask_proc
+        if proc is not None:
+            with contextlib.suppress(OSError):
+                proc.kill()
         if self._worker is not None:
             self._worker.join()
 
@@ -573,6 +600,99 @@ class Handler(BaseHTTPRequestHandler):
         else:
             self._send(404, {"error": "not found"})
 
+    def _read_ask_body(self) -> bytes | None:
+        ctype = (self.headers.get("Content-Type") or "").lower()
+        if not ctype.startswith("application/json"):
+            self._send(400, {"error": "Content-Type 必須是 application/json"})
+            return None
+        try:
+            length = int(self.headers.get("Content-Length", ""))
+        except ValueError:
+            length = 0
+        if length <= 0:
+            self._send(400, {"error": "缺 Content-Length 或 body 為空"})
+            return None
+        if length > ASK_MAX_BODY:
+            self._send(413, {"error": f"body 超過上限（{ASK_MAX_BODY} bytes）"})
+            return None
+        return self.rfile.read(length)
+
+    def _write_ndjson(self, payload: dict) -> None:
+        line = (json.dumps(payload, ensure_ascii=False) + "\n").encode("utf-8")
+        with contextlib.suppress(BrokenPipeError, ConnectionResetError, OSError):
+            self.wfile.write(line)
+            self.wfile.flush()
+
+    def _stream_ask(self, proc: subprocess.Popen[bytes], timeout: float) -> None:
+        timed_out = threading.Event()
+
+        def on_timeout() -> None:
+            timed_out.set()
+            with contextlib.suppress(OSError):
+                proc.kill()
+
+        timer = threading.Timer(timeout, on_timeout)
+        timer.daemon = True
+        timer.start()
+        saw_final = False
+        disconnected = False
+        try:
+            assert proc.stdout is not None
+            for raw in proc.stdout:
+                try:
+                    self.wfile.write(raw)
+                    self.wfile.flush()
+                except (BrokenPipeError, ConnectionResetError, OSError):
+                    disconnected = True
+                    with contextlib.suppress(OSError):
+                        proc.kill()
+                    break
+                if _is_final_event(raw):
+                    saw_final = True
+        finally:
+            timer.cancel()
+        code = proc.wait()
+        if not disconnected and not saw_final:
+            if timed_out.is_set():
+                self._write_ndjson({"type": "error", "kind": "timeout", "message": f"追問超過 {timeout} 秒，已停止"})
+            else:
+                self._write_ndjson({"type": "error", "kind": "failed", "message": f"追問程序異常結束（exit {code}）"})
+
+    def _post_ask(self) -> None:
+        body = self._read_ask_body()
+        if body is None:
+            return
+        service: Service = self.server.service  # type: ignore[attr-defined]
+        if not service.acquire_ask():
+            self._send(409, {"error": "另一個追問正在進行，請稍候"})
+            return
+        proc: subprocess.Popen[bytes] | None = None
+        try:
+            proc = subprocess.Popen(service.ask_cmd, cwd=service.root, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                    env={**os.environ, "PYTHONUTF8": "1"})
+            service.set_ask_proc(proc)
+            assert proc.stdin is not None
+            with contextlib.suppress(BrokenPipeError, OSError):
+                proc.stdin.write(body)
+                proc.stdin.close()
+            self.close_connection = True
+            self.send_response(200)
+            self.send_header("Content-Type", "application/x-ndjson; charset=utf-8")
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Connection", "close")
+            self.end_headers()
+            self._stream_ask(proc, ASK_TIMEOUT)
+        finally:
+            if proc is not None:
+                if proc.poll() is None:
+                    with contextlib.suppress(OSError):
+                        proc.kill()
+                with contextlib.suppress(OSError, subprocess.TimeoutExpired):
+                    proc.wait(timeout=5)
+                if proc.stdout is not None:
+                    with contextlib.suppress(OSError):
+                        proc.stdout.close()
+            service.release_ask()
     def _post_schedule(self, service: Service, raw_query: str) -> None:
         if not service.scheduled:
             self._send(403, {"error": "排程已由 NEWSLETTER_SCHEDULE=off 關閉，無法修改排程"})
@@ -594,19 +714,24 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self) -> None:
         url = urlsplit(self.path)
-        query = parse_qs(url.query)
         service: Service = self.server.service  # type: ignore[attr-defined]
-        if url.path == "/schedule":
+        if url.path == "/ask":
+            self._post_ask()
+        elif url.path == "/schedule":
             self._post_schedule(service, url.query)
-            return
+        else:
+            self._post_work(service, url.path, parse_qs(url.query))
+
+    def _post_work(self, service: Service, path: str, query: dict[str, list[str]]) -> None:
+        """/run 與 /job：背景開始一件工作，回 202；已有工作在跑回 409。"""
         job = {"id": secrets.token_hex(6), "requested_at": daily.now_iso()}
-        if url.path == "/run":
+        if path == "/run":
             step = query.get("from", ["collect"])[0]
             if step not in daily.STEPS:
                 self._send(400, {"error": f"from 只能是 {'、'.join(daily.STEPS)}"})
                 return
             started = service.start("manual", daily.resume_from(step), job={**job, "kind": "run", "from": step})
-        elif url.path == "/job":
+        elif path == "/job":
             kind = query.get("kind", [""])[0]
             if kind not in JOBS:
                 self._send(400, {"error": f"kind 只能是 {'、'.join(JOBS)}"})
@@ -627,6 +752,14 @@ class Handler(BaseHTTPRequestHandler):
             self._send(409, {"error": "已有工作在跑，等它結束再試"})
         else:
             self._send(202, {"started_at": started["started_at"], "id": job["id"]})
+
+
+def _is_final_event(line: bytes) -> bool:
+    try:
+        ev = json.loads(line)
+    except ValueError:
+        return False
+    return isinstance(ev, dict) and ev.get("type") in ("done", "error")
 
 
 def make_server(service: Service, host: str, port: int, quiet: bool = False) -> ThreadingHTTPServer:

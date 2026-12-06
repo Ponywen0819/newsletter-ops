@@ -4,12 +4,13 @@ from __future__ import annotations
 import json
 import re
 import threading
-from collections import OrderedDict
+from collections import Counter, OrderedDict
 from dataclasses import dataclass
 from http import HTTPStatus
 from pathlib import Path
 from typing import Callable, Generic, TypeVar
 
+from newsletter_shared import asks as shared_asks
 from newsletter_shared import feedback, kg_flags, lock, report_data
 from newsletter_shared import today as shared_today
 
@@ -252,7 +253,15 @@ class Reports:
         groups = {group: [{"name": name, "pos": pos, "neg": neg}
                           for name, (pos, neg) in sorted(counts.items(), key=lambda kv: (-sum(kv[1]), kv[0]))]
                   for group, counts in feedback.stats(rows).items()}
-        return {"total": sum(1 for r in rows.values() if r.get("mark") in feedback.VALID_MARKS), "groups": groups}
+        asked_counts = Counter(
+            topic
+            for rec in shared_asks.read(self.root)
+            if rec.get("status") == "ok"
+            for topic in (rec.get("topics") or [])
+            if isinstance(topic, str) and topic
+        )
+        asked = [{"name": name, "count": count} for name, count in sorted(asked_counts.items(), key=lambda kv: (-kv[1], kv[0]))]
+        return {"total": sum(1 for r in rows.values() if r.get("mark") in feedback.VALID_MARKS), "groups": groups, "asked": asked}
 
     def _find_report(self, uid: str) -> str | None:
         """含有這個 uid 的最新一份報告（日期）。"""

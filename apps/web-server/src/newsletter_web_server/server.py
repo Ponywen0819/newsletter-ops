@@ -15,6 +15,7 @@ from urllib.parse import parse_qs, unquote, urlsplit
 
 from newsletter_shared import ROOT
 
+from .asks import MAX_ASK_BODY, Asks
 from .auth import Auth
 from .errors import ApiError, NotFound
 from .kg import DEFAULT_DAYS as DEFAULT_KG_DAYS
@@ -64,6 +65,7 @@ class Site:
         self.kg = Graph(root, self.reports.today, self.reports.uid_dates, self.reports.flags)
         self.auth = Auth(root, checker)
         self.ops = Ops(root, self.reports.today, worker_url)
+        self.asks = Asks(root, worker_url)
         self.dist = root / "apps" / "web-ui" / "dist"
 
     def index_html(self) -> bytes | None:
@@ -114,6 +116,7 @@ GET_ROUTES: dict[str, Callable[[Site, Query], dict]] = {
     "/api/auth-health": lambda site, _q: site.auth.health(),
     "/api/auth": lambda site, _q: site.auth.status(),
     "/api/feedback-stats": lambda site, _q: site.reports.feedback_stats(),
+    "/api/asks": lambda site, q: site.asks.history(_param(q, "date")),
     # 維運（只限本機，由閘門擋）
     "/api/ops": lambda site, _q: site.ops.status(),
     "/api/ops/config": lambda site, _q: site.ops.config(),
@@ -250,8 +253,62 @@ class Handler(BaseHTTPRequestHandler):
         except (json.JSONDecodeError, UnicodeDecodeError):
             raise ApiError(HTTPStatus.BAD_REQUEST, "body 不是合法的 JSON") from None
 
+    def _read_ask_body(self) -> bytes:
+        if not (self.headers.get("Content-Type") or "").lower().startswith("application/json"):
+            raise ApiError(HTTPStatus.BAD_REQUEST, "Content-Type 必須是 application/json")
+        try:
+            length = int(self.headers.get("Content-Length", ""))
+        except ValueError:
+            length = 0
+        if length <= 0:
+            raise ApiError(HTTPStatus.BAD_REQUEST, "缺 Content-Length 或 body 為空")
+        if length > MAX_ASK_BODY:
+            raise ApiError(HTTPStatus.REQUEST_ENTITY_TOO_LARGE, f"body 需在 1~{MAX_ASK_BODY} bytes")
+        raw = self.rfile.read(length)
+        try:
+            data = json.loads(raw)
+        except (json.JSONDecodeError, UnicodeDecodeError):
+            raise ApiError(HTTPStatus.BAD_REQUEST, "body 不是合法的 JSON") from None
+        if not (isinstance(data, dict) and isinstance(data.get("question"), str)):
+            raise ApiError(HTTPStatus.BAD_REQUEST, "需要包含字串欄位 question 的 JSON 物件")
+        return raw
+
+    def _post_ask(self) -> None:
+        try:
+            raw = self._read_ask_body()
+            resp = self.site.asks.open_stream(raw)
+        except ApiError as exc:
+            self._send_json(exc.status, {"error": str(exc)})
+            return
+        except Exception:
+            traceback.print_exc()
+            self._send_json(500, {"error": "server error"})
+            return
+        with resp:
+            self.close_connection = True
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("X-Accel-Buffering", "no")
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("Referrer-Policy", "no-referrer")
+            self.send_header("Connection", "close")
+            self.end_headers()
+            try:
+                for line in resp:
+                    text = line.strip()
+                    if not text:
+                        continue
+                    self.wfile.write(b"data: " + text + b"\n\n")
+                    self.wfile.flush()
+            except (BrokenPipeError, ConnectionResetError, OSError):
+                pass
+
     def do_POST(self) -> None:
         path = urlsplit(self.path).path.rstrip("/")
+        if path == "/api/ask":
+            self._post_ask()
+            return
         try:
             if (handler := POST_HANDLERS.get(path)) is None:
                 raise NotFound(path)  # 在讀 body 之前：未知路徑一律 404（不會因為少了 Content-Type 變 415）

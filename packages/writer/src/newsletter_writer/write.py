@@ -26,21 +26,12 @@ TOOLS = ["Skill", "Read", "Write", "Edit"]
 CHECK_TOOL = "mcp__newsletter__report_check"
 
 
-def scoped(tool: str, rel: str, root: Path) -> list[str]:
-    """`./rel/**` 加上解析 symlink 後的絕對路徑：容器裡 data/、reports/、state/ 連到 volume，
-    在 cwd 之外，只寫相對規則對不上（cwd 外的讀寫預設拒絕）。"""
-    rules = [f"{tool}(./{rel}/**)"]
-    real = (root / rel).resolve()
-    if real != root.resolve() / rel:
-        rules.append(f"{tool}(/{real}/**)")  # 規則裡 // 開頭是絕對路徑
-    return rules
-
-
 def permissions(root: Path) -> tuple[list[str], list[str]]:
     """(allow, deny)。Edit 規則涵蓋 Write；config/、.claude/ 在 cwd 內，讀取預設放行。"""
-    allow = ["Skill", CHECK_TOOL, *scoped("Edit", "reports", root), *scoped("Read", "reports", root),
-             *scoped("Read", "data/curated", root), *scoped("Read", "data/kg", root), *scoped("Read", "data/stories", root)]
-    deny = [*scoped("Read", "state", root), "Read(./.env)"]  # state/ 有 OAuth token
+    allow = ["Skill", CHECK_TOOL, *runner.scoped("Edit", "reports", root), *runner.scoped("Read", "reports", root),
+             *runner.scoped("Read", "data/curated", root), *runner.scoped("Read", "data/kg", root),
+             *runner.scoped("Read", "data/stories", root)]
+    deny = [*runner.scoped("Read", "state", root), "Read(./.env)"]  # state/ 有 OAuth token
     return allow, deny
 DEFAULT_MAX_TURNS = 30  # 正式機實測 8～11 回合（2026-11）；約 3 倍餘裕，也是失控時的花費上限
 

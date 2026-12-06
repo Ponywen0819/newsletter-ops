@@ -1,6 +1,9 @@
 import { API_CACHE } from './cacheName'
 import { check } from './connectivity'
 import type {
+  AskEvent,
+  AskRequest,
+  AsksPayload,
   AuthHealth,
   AuthResult,
   AuthStatus,
@@ -76,6 +79,63 @@ async function cachedRead<T>(path: string): Promise<T> {
 
 const feedback = (uid: string, mark: Mark) => request<{ uid: string; mark: Mark }>('/api/feedback', { uid, mark })
 
+function parseSseBlock(raw: string): AskEvent | null {
+  const dataLines: string[] = []
+  for (const line of raw.split(/\r?\n/)) {
+    if (line.startsWith('data:')) {
+      dataLines.push(line.startsWith('data: ') ? line.slice(6) : line.slice(5))
+    }
+  }
+  if (!dataLines.length) return null
+  return JSON.parse(dataLines.join('\n')) as AskEvent
+}
+
+/** POST /api/ask：SSE 串流，不走離線快取。非 2xx 丟 ApiError。 */
+async function askStream(body: AskRequest, onEvent: (event: AskEvent) => void, signal?: AbortSignal): Promise<void> {
+  const res = await fetch('/api/ask', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+    signal,
+  })
+  if (!res.ok) {
+    let data: unknown = null
+    try {
+      data = await res.json()
+    } catch {
+      // ignore non-JSON error body
+    }
+    const error = (data as { error?: unknown } | null)?.error
+    throw new ApiError(res.status, typeof error === 'string' ? error : `HTTP ${res.status}`)
+  }
+  if (!res.body) return
+  const reader = res.body.getReader()
+  const decoder = new TextDecoder()
+  let buffer = ''
+  try {
+    for (;;) {
+      const { value, done } = await reader.read()
+      if (done) break
+      buffer += decoder.decode(value, { stream: true })
+      const parts = buffer.split(/\r?\n\r?\n/)
+      buffer = parts.pop() ?? ''
+      for (const part of parts) {
+        const event = parseSseBlock(part)
+        if (event) onEvent(event)
+      }
+    }
+    buffer += decoder.decode()
+    if (buffer.trim()) {
+      for (const part of buffer.split(/\r?\n\r?\n/)) {
+        const event = parseSseBlock(part)
+        if (event) onEvent(event)
+      }
+    }
+  } finally {
+    reader.releaseLock()
+  }
+}
+
 export const api = {
   session: () => request<Session>('/api/session'),
   /** 不在 auth 底下：/api/auth* 只限本機，這個給所有人看（橫幅用） */
@@ -110,6 +170,9 @@ export const api = {
     test: () => request<AuthResult>('/api/auth/test', {}),
     revoke: () => request<AuthResult>('/api/auth/revoke', {}),
   },
+  /** 晨報追問：不走離線快取 */
+  askStream,
+  asks: (date: string) => request<AsksPayload>(`/api/asks?date=${encodeURIComponent(date)}`),
   /** /ops 維運：和 /api/auth* 一樣只限本機（入口閘門擋），不進離線副本 */
   ops: {
     status: () => request<OpsStatus>('/api/ops'),

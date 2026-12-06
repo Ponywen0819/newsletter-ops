@@ -100,6 +100,7 @@ export function TodayPage() {
       return (
         <ReportPanel
           key={fb.date}
+          date={fb.date}
           report={fb.report}
           marks={fb.marks}
           flags={fb.flags}
@@ -136,5 +137,5 @@ export function TodayPage() {
       </ReaderShell>
     )
   }
-  return <ReportPanel key={data.date} report={data.report} marks={data.marks} flags={data.flags} adjacent={{ prev: data.prev }} />
+  return <ReportPanel key={data.date} date={data.date} report={data.report} marks={data.marks} flags={data.flags} adjacent={{ prev: data.prev }} />
 }
