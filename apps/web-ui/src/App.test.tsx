@@ -169,7 +169,7 @@ describe('路由', () => {
     open('/', { 'GET /api/today': () => ({ json: { date: '2026-10-03', latest: '2026-10-02', report: null, marks: {}, fallback, run } }) }, true)
     const banner = (await screen.findByText('2026-10-03 的晨報產生失敗')).closest('p')!
     expect(await within(banner).findByRole('link', { name: '到維運頁重跑' })).toHaveAttribute('href', '/ops')
-    expect(banner.nextElementSibling).toHaveClass('reader') // 在兩欄版面之前
+    expect(banner.nextElementSibling).toHaveClass('ui-reader') // 在兩欄版面之前
   })
 
   it('/ 當日跑成功但還沒有晨報檔：照一般的還沒產出', async () => {
@@ -212,7 +212,7 @@ describe('路由', () => {
 
   it('/stats：從歷史晨報的左欄連過去', async () => {
     open('/reports', { 'GET /api/reports': () => ({ json: { reports: [] } }) })
-    expect(within(document.querySelector('.reader-side') as HTMLElement).getByRole('link', { name: '回饋統計 →' })).toHaveAttribute('href', '/stats')
+    expect(within(document.querySelector('.ui-reader-side') as HTMLElement).getByRole('link', { name: '回饋統計 →' })).toHaveAttribute('href', '/stats')
   })
 
   it('/stats：三組表格（則數多的在前、比例）；沒有回饋時說明', async () => {
@@ -318,7 +318,7 @@ describe('版面由路由決定', () => {
   })
 
   it('reader 路由的載入中、讀取失敗、找不到、當日未產出，都在右欄（白底內文）裡', async () => {
-    const body = () => document.querySelector('.reader-body')
+    const body = () => document.querySelector('.ui-reader-body')
     open('/', { 'GET /api/today': never })
     expect(body()).toHaveTextContent('載入中…')
     cleanup()
@@ -339,8 +339,8 @@ describe('版面由路由決定', () => {
   })
 
   it('/reports：標題在左欄、日期列表在右欄；載入中與讀取失敗的外框一樣', async () => {
-    const side = () => document.querySelector('.reader-side')
-    const body = () => document.querySelector('.reader-body')
+    const side = () => document.querySelector('.ui-reader-side')
+    const body = () => document.querySelector('.ui-reader-body')
     open('/reports', { 'GET /api/reports': never })
     expect(body()).toHaveTextContent('載入中…')
     expect(side()).toContainElement(screen.getByRole('searchbox', { name: '搜尋歷史晨報' })) // 載入中也能搜尋
@@ -365,7 +365,7 @@ describe('版面由路由決定', () => {
     })
     expect(await screen.findByText('找到 1 筆')).toBeInTheDocument()
     expect(screen.getByRole('link', { name: /^2026-09-28/ })).toHaveAttribute('href', '/reports/2026-09-28')
-    expect([...document.querySelectorAll('.reports mark')].map((m) => m.textContent)).toEqual(['NVIDIA', 'Nvidia'])
+    expect([...document.querySelectorAll('.ui-rows mark')].map((m) => m.textContent)).toEqual(['NVIDIA', 'Nvidia'])
     expect(screen.getByRole('searchbox')).toHaveValue('nvidia')
     await waitFor(() => expect(document.title).toBe('搜尋「nvidia」— 歷史晨報'))
     cleanup()
@@ -377,7 +377,7 @@ describe('版面由路由決定', () => {
       }),
     })
     await screen.findByText('找到 1 筆')
-    expect([...document.querySelectorAll('.reports mark')].map((m) => m.textContent)).toEqual(['Nvidia', '股價'])
+    expect([...document.querySelectorAll('.ui-rows mark')].map((m) => m.textContent)).toEqual(['Nvidia', '股價'])
   })
 
   it('/reports 搜尋：送出就查；沒有結果、太多結果、失敗各有說明；清空回列表', async () => {
@@ -443,7 +443,7 @@ describe('版面由路由決定', () => {
   it('single 路由（找不到頁面）不畫兩欄', async () => {
     open('/nope', {})
     expect(await screen.findByRole('heading', { name: '找不到頁面' })).toBeInTheDocument()
-    expect(document.querySelector('.reader')).toBeNull()
+    expect(document.querySelector('.ui-reader')).toBeNull()
   })
 })
 

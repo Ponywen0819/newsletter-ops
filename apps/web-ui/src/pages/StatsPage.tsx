@@ -1,5 +1,5 @@
 import { api } from '../api'
-import { Loading, Notice } from '../components/Notice'
+import { Loading, Notice } from '@ponywen0819/ui-kit'
 import { useDocumentTitle, useFetch, useRecovered } from '../hooks'
 import type { FeedbackStats, StatRow } from '../types'
 

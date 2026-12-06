@@ -247,9 +247,17 @@ export interface OpsCurrent {
 export interface OpsWorker {
   online: boolean
   scheduled?: boolean
-  /** 每日執行時間 HH:MM */
+  /** 每日執行時間 HH:MM（有效值） */
   run_at?: string
-  /** 排程關閉時是 null */
+  /** 每日執行時間的環境變數預設 HH:MM；舊版 worker 沒有 */
+  run_at_default?: string
+  /** 白天累積時間（有效值 HH:MM 清單） */
+  rounds?: string[]
+  /** 白天累積時間的環境變數預設；舊版 worker 沒有 */
+  rounds_default?: string[]
+  /** 執行期排程開關（state/schedule.json）；舊版 worker 沒有 */
+  switches?: { daily: boolean; rounds: boolean }
+  /** 排程或 daily 開關關閉時是 null */
   next_run_at?: string | null
   state?: 'idle' | 'running'
   current?: OpsCurrent | null

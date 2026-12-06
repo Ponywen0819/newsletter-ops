@@ -80,6 +80,7 @@ state/kg_flags.jsonl           「事實有誤」的標記（網頁按鈕、news
 state/oauth_token.json         /auth 頁面存的 OAuth token（權限 600）
 state/auth_health.json         最近一次 Claude 認證驗證的結果（worker 每天寫、web 讀來顯示橫幅）
 state/last_run.json            上次每日流程的開始、結束與 exit code（worker 據此判斷今天跑過沒）
+state/schedule.json            執行期排程設定（維運頁暫停或修改每日流程／白天累積時間，重啟後照舊）
 state/pipeline.lock            每日流程的防重疊鎖（空檔，只是鎖的載體）
 logs/<YYYY-MM>.log             排程執行紀錄
 ```
@@ -171,6 +172,7 @@ uv run --project packages/shared newsletter-feedback --stats    # 依來源／�
 手動的 `worker --once` 和它進同一個 `run_pipeline()`：四步、失敗語意、防重疊的鎖與執行紀錄 `state/last_run.json` 見 [apps/worker/README.md](apps/worker/README.md)，所以混用是安全的。
 
 白天 13:00、18:00、23:00（`NEWSLETTER_ROUNDS` 可改，空字串＝關掉）各跑一輪：抓新聞進候選池 `data/pool.json`、補原文、萃取進知識圖譜，不寫報告不寄信；晨報把候選池併進來挑，白天被擠出 feed 的新聞也選得到，專題串得出前一天下午到晚上的時間線。
+維運頁（`/ops`）可以暫停或改時間，覆寫 `NEWSLETTER_RUN_AT`／`NEWSLETTER_ROUNDS`，狀態存在 `state/schedule.json`（重啟後照舊；認證驗證、備份與到期提醒不受影響）。
 
 每天 07:30（`NEWSLETTER_AUTH_CHECK_AT` 可改）worker 也會驗一次 Claude 認證，結果寫進 `state/auth_health.json`；失效的話網頁在晨報跑之前就會出現橫幅。
 

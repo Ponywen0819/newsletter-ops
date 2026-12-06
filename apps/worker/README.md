@@ -8,7 +8,7 @@
 ```
 src/newsletter_worker/
   daily.py             run_pipeline()：鎖 → 紀錄 → 四步 → 失敗語意
-  service.py           入口 worker：每日時鐘、補跑、GET /status、POST /run、POST /job，以及 --once（Docker 的 worker 容器、systemd 的 newsletter-worker.service 跑它）
+  service.py           入口 worker：每日時鐘、補跑、GET /status、POST /run、POST /job、POST /schedule，以及 --once（Docker 的 worker 容器、systemd 的 newsletter-worker.service 跑它）
 tests/                 pytest；helpers.py 的假步驟取代四步，不連網、不寄信
 ```
 
@@ -62,6 +62,13 @@ npx nx run worker:start --port 9000      # 參數直接接在後面
 | 已過 | 其他失敗、結束超過 30 分鐘、trigger 不是 `retry` | 空 | 從失敗的那步重跑一次（寄信失敗從 render 起，前面的沿用今天的產出），記 `retry`；再失敗就等明天 |
 | 已過 | 開始了沒結束 | 空 | 上次被打斷，重跑 |
 | 已過 | 任何 | 被握著 | 別條正在跑，下次再看 |
+| `daily` 開關關閉，或排定時間早於開關最後打開時間 | 任何 | — | 不跑、不補跑、不重跑；等明天（要補就用 `POST /run`） |
+
+**排程開關與時間**：執行期可透過維運頁（`POST /schedule`）分別暫停每日流程（`daily`）與白天累積（`rounds`），也能修改每日執行時間（`daily_at`）與白天累積時間點（`rounds_at`，最多 12 個），狀態原子寫入 `state/schedule.json`（重啟後照舊）。
+時間設定會覆寫環境變數：`NEWSLETTER_RUN_AT`／`NEWSLETTER_ROUNDS` 成為預設值，一旦在維運頁覆寫過，改環境變數不會生效，需按「恢復預設」（傳 `default`）才會再套用環境變數。
+開關關著時不跑也不寄失敗通知；重新打開或把時間改到今天已過的時間點，今天不會補跑或自動重跑（要補就用 `POST /run`），從下一個時間點起生效。
+認證驗證、回饋備份與 token 到期提醒不受影響。測試區（`NEWSLETTER_SCHEDULE=off`）由環境變數關閉全部排程，`POST /schedule` 回 403。
+注意：`daily` 關著期間不會送 heartbeat ping，外部監控服務（如 healthchecks.io）會告警。
 
 **失敗通知**：今天不會再自動重跑時（重跑也失敗，或是 exit 5／6），寄一封純文字信給 `NEWSLETTER_MAIL_TO`：哪一步、exit code、該怎麼處理、log 最後 20 行。
 用 `newsletter-send --notice` 寄（同一組 Gmail 設定）；寄信本身壞掉時通知多半也寄不出去，只會留在 worker 的 log。`worker --once` 不寄（人就在終端機前）。
@@ -82,7 +89,8 @@ npx nx run worker:start --port 9000      # 參數直接接在後面
 
 | 介面 | 回應 |
 | --- | --- |
-| `GET /status` | `{state: idle\|running, scheduled, run_at（HH:MM）, next_run_at（排程關閉時 null）, current: {kind, trigger, started_at} \| null, last: last_run.json \| null, job: last_job.json \| null}`；`kind` 是 `run`、`kg-rebuild`、`sources-check` 或 `rewrite` |
+| `GET /status` | `{state: idle\|running, scheduled, switches: {daily, rounds}, run_at（有效值 HH:MM）, run_at_default（環境變數預設 HH:MM）, rounds（有效值 [HH:MM, ...]）, rounds_default（環境變數預設）, next_run_at（排程或 daily 開關關閉時 null）, current: {kind, trigger, started_at} \| null, last: last_run.json \| null, job: last_job.json \| null}`；`kind` 是 `run`、`kg-rebuild`、`sources-check`、`rewrite` 或 `round` |
+| `POST /schedule?daily=on\|off&rounds=on\|off&daily_at=HH:MM\|default&rounds_at=HH:MM,…\|default` | 200 `{switches, run_at, rounds}`；四個參數至少給一個、不可重複鍵或夾雜其他鍵，時間格式錯誤或 `rounds_at` 空白／超過 12 個一律 400 且不改任何狀態。`default` 恢復環境變數預設；改到今天已過的時間今天不補跑。測試區（`NEWSLETTER_SCHEDULE=off`）回 403 |
 | `POST /job?kind=<工作>` | 見下面「手動的工作」 |
 | `POST /run[?from=<步驟>]` | 202 `{started_at, id}`；已經在跑（這裡或別的程序握著鎖）回 409。不收 body。`from`（collect／write／render／send，預設 collect）從那一步開始，前面的產出要今天已經有；send 會從 render 起；其他值回 400 |
 | `POST /ask` | 收 `application/json` body（1～16384 bytes，不合法 400、過大 413），轉給 `python -m newsletter_ask` 並以 `application/x-ndjson` 逐行串流回傳事件。同時只跑一個（否則 409），不握 pipeline 鎖（跑每日流程時也能問），單次時限 `ASK_TIMEOUT`（300 秒） |

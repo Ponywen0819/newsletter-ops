@@ -179,6 +179,9 @@ export const api = {
     /** 轉給 worker 立刻開始；from 只有 run 用。worker 正在跑時 409 */
     request: (kind: OpsKind, from?: RunStep) =>
       request<{ started_at: string; id: string }>('/api/ops/request', from ? { kind, from } : { kind }),
+    /** 切換 worker 的執行期排程開關或修改時間（daily／rounds／daily_at／rounds_at）。測試區 403 */
+    schedule: (patch: Partial<{ daily: boolean; rounds: boolean; daily_at: string | null; rounds_at: string[] | null }>) =>
+      request<{ switches: { daily: boolean; rounds: boolean }; run_at?: string; rounds?: string[] }>('/api/ops/schedule', patch),
     metrics: (days: number, all: boolean) => request<MetricsPayload>(`/api/ops/metrics?days=${days}${all ? '&all=1' : ''}`),
     config: () => request<OpsConfig>('/api/ops/config'),
   },

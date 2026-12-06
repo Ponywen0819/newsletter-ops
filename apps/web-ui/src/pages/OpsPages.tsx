@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import { NavLink, useSearchParams } from 'react-router-dom'
 import { api } from '../api'
 import { EXTERNAL } from '../components/Inline'
-import { Loading } from '../components/Notice'
+import { Loading } from '@ponywen0819/ui-kit'
 import { useDocumentTitle, useFetch } from '../hooks'
 import { useSession } from '../session'
 import type { MetricsRun, OpsJob, OpsKind, OpsStatus, RunStep, SourceFile } from '../types'
@@ -139,7 +139,13 @@ function WorkerView({ status }: { status: OpsStatus }) {
       {worker.online && (
         <>
           <dt>每日執行</dt>
-          <dd>{worker.scheduled ? `${worker.run_at}（下次 ${when(worker.next_run_at)}）` : '排程關閉（測試區），只接受手動執行'}</dd>
+          <dd>
+            {!worker.scheduled
+              ? '排程關閉（測試區），只接受手動執行'
+              : worker.switches && !worker.switches.daily
+                ? '已暫停'
+                : `${worker.run_at}（下次 ${when(worker.next_run_at)}）`}
+          </dd>
           <dt>目前</dt>
           <dd>
             {current
@@ -210,10 +216,171 @@ function JobView({ status }: { status: OpsStatus }) {
 
 type Message = { kind: 'ok' | 'err'; text: string }
 
+const HHMM_RE = /^(?:[01]\d|2[0-3]):[0-5]\d$/
+const MAX_ROUNDS = 12
+
+function parseRoundsInput(raw: string): string[] | null {
+  const parts = raw
+    .split(/[,，\s]+/)
+    .map((s) => s.trim())
+    .filter(Boolean)
+  if (parts.length === 0 || !parts.every((p) => HHMM_RE.test(p))) return null
+  const unique = Array.from(new Set(parts)).toSorted()
+  return unique.length <= MAX_ROUNDS ? unique : null
+}
+
+function sameList(a: string[] | undefined, b: string[] | undefined): boolean {
+  return !!a && !!b && a.length === b.length && a.every((v, i) => v === b[i])
+}
+
+function ScheduleSwitches({
+  status,
+  disabled,
+  onToggle,
+  onSaveTime,
+}: {
+  status: OpsStatus
+  disabled: boolean
+  onToggle: (key: 'daily' | 'rounds', next: boolean) => void
+  onSaveTime: (patch: { daily_at: string | null } | { rounds_at: string[] | null }) => Promise<boolean>
+}) {
+  const [editing, setEditing] = useState<'daily' | 'rounds' | null>(null)
+  const [draft, setDraft] = useState('')
+  const [draftErr, setDraftErr] = useState<string>()
+
+  const { worker } = status
+  if (!worker.online || !worker.scheduled || !worker.switches) return null
+  const { switches } = worker
+  const roundsText = worker.rounds?.length ? worker.rounds.join('、') : '未設定'
+  const dailyOverridden = worker.run_at_default !== undefined && worker.run_at !== worker.run_at_default
+  const roundsOverridden = worker.rounds_default !== undefined && !sameList(worker.rounds, worker.rounds_default)
+
+  function openEdit(target: 'daily' | 'rounds') {
+    setEditing(target)
+    setDraft(target === 'daily' ? (worker.run_at ?? '') : (worker.rounds ?? []).join(', '))
+    setDraftErr(undefined)
+  }
+
+  async function submitEdit() {
+    if (editing === 'daily') {
+      if (!HHMM_RE.test(draft)) {
+        setDraftErr('時間格式須為 HH:MM（00:00~23:59）')
+        return
+      }
+      setDraftErr(undefined)
+      if (await onSaveTime({ daily_at: draft })) setEditing(null)
+    } else if (editing === 'rounds') {
+      const parsed = parseRoundsInput(draft)
+      if (!parsed) {
+        setDraftErr(`請輸入 1~${MAX_ROUNDS} 個 HH:MM 時間（00:00~23:59），以逗號分隔`)
+        return
+      }
+      setDraftErr(undefined)
+      if (await onSaveTime({ rounds_at: parsed })) setEditing(null)
+    }
+  }
+
+  return (
+    <ul className="ops-switches">
+      <li>
+        <div className="ops-switch-row">
+          <label className="ops-switch">
+            <input
+              type="checkbox"
+              role="switch"
+              checked={switches.daily}
+              disabled={disabled}
+              onChange={() => onToggle('daily', !switches.daily)}
+            />
+            <span>每日晨報（{worker.run_at}）</span>
+          </label>
+          <span className="ops-hint">蒐集 → 寫報告 → 寄信</span>
+          {dailyOverridden && <span className="ops-hint">預設 {worker.run_at_default}</span>}
+          <button type="button" className="ops-btn ops-btn-sm" disabled={disabled} onClick={() => openEdit('daily')}>
+            修改每日晨報時間
+          </button>
+          {dailyOverridden && (
+            <button
+              type="button"
+              className="ops-btn ops-btn-sm"
+              disabled={disabled}
+              onClick={() => void onSaveTime({ daily_at: null })}
+            >
+              每日晨報恢復預設
+            </button>
+          )}
+        </div>
+        {editing === 'daily' && (
+          <div className="ops-time-edit">
+            <div className="ops-row">
+              <label htmlFor="ops-daily-at">每日晨報時間</label>
+              <input id="ops-daily-at" type="time" value={draft} disabled={disabled} onChange={(ev) => setDraft(ev.target.value)} />
+              <button type="button" className="ops-btn ops-btn-sm ops-primary" disabled={disabled} onClick={() => void submitEdit()}>
+                儲存
+              </button>
+              <button type="button" className="ops-btn ops-btn-sm" disabled={disabled} onClick={() => setEditing(null)}>
+                取消
+              </button>
+            </div>
+            {draftErr && <p className="ops-msg ops-err">{draftErr}</p>}
+            <p className="ops-note">改到今天已過的時間，今天不會補跑。</p>
+          </div>
+        )}
+      </li>
+      <li>
+        <div className="ops-switch-row">
+          <label className="ops-switch">
+            <input
+              type="checkbox"
+              role="switch"
+              checked={switches.rounds}
+              disabled={disabled}
+              onChange={() => onToggle('rounds', !switches.rounds)}
+            />
+            <span>白天累積（{roundsText}）</span>
+          </label>
+          <span className="ops-hint">抓新聞進候選池</span>
+          {roundsOverridden && <span className="ops-hint">預設 {worker.rounds_default!.join('、')}</span>}
+          <button type="button" className="ops-btn ops-btn-sm" disabled={disabled} onClick={() => openEdit('rounds')}>
+            修改白天累積時間
+          </button>
+          {roundsOverridden && (
+            <button
+              type="button"
+              className="ops-btn ops-btn-sm"
+              disabled={disabled}
+              onClick={() => void onSaveTime({ rounds_at: null })}
+            >
+              白天累積恢復預設
+            </button>
+          )}
+        </div>
+        {editing === 'rounds' && (
+          <div className="ops-time-edit">
+            <div className="ops-row">
+              <label htmlFor="ops-rounds-at">白天累積時間</label>
+              <input id="ops-rounds-at" type="text" value={draft} disabled={disabled} onChange={(ev) => setDraft(ev.target.value)} />
+              <button type="button" className="ops-btn ops-btn-sm ops-primary" disabled={disabled} onClick={() => void submitEdit()}>
+                儲存
+              </button>
+              <button type="button" className="ops-btn ops-btn-sm" disabled={disabled} onClick={() => setEditing(null)}>
+                取消
+              </button>
+            </div>
+            {draftErr && <p className="ops-msg ops-err">{draftErr}</p>}
+            <p className="ops-note">改到今天已過的時間，今天不會補跑。</p>
+          </div>
+        )}
+      </li>
+    </ul>
+  )
+}
+
 function OpsPanel() {
   const { status, error, refresh, busy } = useOpsStatus()
   const [chosen, setChosen] = useState<RunStep>()
   const [sending, setSending] = useState(false)
+  const [toggling, setToggling] = useState(false)
   const [message, setMessage] = useState<Message>()
   if (!status) return error ? <p className="ops-msg ops-err">{error.message}</p> : <Loading />
 
@@ -221,6 +388,39 @@ function OpsPanel() {
   const suggested = last && last.exit_code ? resumeFrom(last.step) : 'collect'
   const from = chosen ?? suggested
   const blocked = sending || busy || !status.worker.online
+
+  async function toggleSchedule(key: 'daily' | 'rounds', next: boolean) {
+    if (!next) {
+      const label = key === 'daily' ? '每日晨報' : '白天累積'
+      const text = `暫停「${label}」排程？\n\n關掉後不會自動跑；重新打開時今天已過的時間不補跑，要補請用下面的「執行每日流程」。`
+      if (!window.confirm(text)) return
+    }
+    setToggling(true)
+    setMessage(undefined)
+    try {
+      await api.ops.schedule({ [key]: next })
+      refresh()
+    } catch (err) {
+      setMessage({ kind: 'err', text: (err instanceof Error && err.message) || '切換失敗，請重試' })
+    } finally {
+      setToggling(false)
+    }
+  }
+
+  async function saveScheduleTime(patch: { daily_at: string | null } | { rounds_at: string[] | null }): Promise<boolean> {
+    setToggling(true)
+    setMessage(undefined)
+    try {
+      await api.ops.schedule(patch)
+      refresh()
+      return true
+    } catch (err) {
+      setMessage({ kind: 'err', text: (err instanceof Error && err.message) || '修改時間失敗，請重試' })
+      return false
+    } finally {
+      setToggling(false)
+    }
+  }
 
   async function send(kind: OpsKind, confirmText: string, start?: RunStep) {
     if (!window.confirm(confirmText)) return
@@ -247,6 +447,12 @@ function OpsPanel() {
       <section className="ops-section" aria-label="排程">
         <h2>排程</h2>
         <WorkerView status={status} />
+        <ScheduleSwitches
+          status={status}
+          disabled={toggling}
+          onToggle={(k, next) => void toggleSchedule(k, next)}
+          onSaveTime={saveScheduleTime}
+        />
       </section>
 
       <section className="ops-section" aria-label="上次每日流程">

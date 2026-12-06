@@ -67,7 +67,7 @@ describe('/auth', () => {
     await userEvent.type(screen.getByLabelText('OAuth token'), TOKEN)
     await userEvent.click(screen.getByRole('button', { name: '驗證並儲存' }))
     const msg = await screen.findByText(/授權失敗：401/)
-    expect(msg).toHaveClass('auth-err')
+    expect(msg).toHaveClass('ui-msg-err')
     expect(screen.getByLabelText('OAuth token')).toHaveValue(TOKEN)
     expect(screen.getByText('尚未授權')).toBeInTheDocument()
     expect(screen.getByRole('button', { name: '驗證並儲存' })).toBeEnabled()
@@ -84,7 +84,7 @@ describe('/auth', () => {
     expect(screen.getByText(/會實際呼叫一次 Claude/)).toBeInTheDocument()
     for (const name of ['測試連線', '驗證並儲存', '刪除已存的 token']) expect(screen.getByRole('button', { name })).toBeDisabled()
     finish({ json: { message: '連線正常', status: saved() } })
-    expect(await screen.findByText('連線正常')).toHaveClass('auth-ok')
+    expect(await screen.findByText('連線正常')).toHaveClass('ui-msg-ok')
     expect(screen.getByRole('button', { name: '測試連線' })).toBeEnabled()
   })
 

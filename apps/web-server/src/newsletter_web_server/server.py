@@ -143,6 +143,7 @@ POST_HANDLERS: dict[str, Callable[[Site, object], dict]] = {
     "/api/auth/test": lambda site, _data: site.auth.test_token(),
     "/api/auth/revoke": lambda site, _data: site.auth.revoke_token(),
     "/api/ops/request": lambda site, data: site.ops.request(data),
+    "/api/ops/schedule": lambda site, data: site.ops.schedule(data),
 }
 
 

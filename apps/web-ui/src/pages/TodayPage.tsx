@@ -1,8 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { api, ApiError, AuthExpiredError } from '../api'
-import { Loading, Notice } from '../components/Notice'
-import { ReaderShell } from '../components/ReaderShell'
+import { Loading, Notice, ReaderShell } from '@ponywen0819/ui-kit'
 import { ReportPanel } from '../components/ReportView'
 import { useDocumentTitle, useFetch, useRecovered } from '../hooks'
 import { useSession } from '../session'
@@ -82,7 +81,7 @@ export function TodayPage() {
       <ReaderShell>
         <Notice title="讀取失敗">{error.message}</Notice>
         <p>
-          <button type="button" className="auth-btn auth-primary" onClick={() => setAttempt((n) => n + 1)}>
+          <button type="button" className="ui-btn ui-btn-primary" onClick={() => setAttempt((n) => n + 1)}>
             再試一次
           </button>
         </p>

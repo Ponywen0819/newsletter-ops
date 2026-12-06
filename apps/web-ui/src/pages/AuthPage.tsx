@@ -1,7 +1,7 @@
 import { useState, type FormEvent } from 'react'
 import { api } from '../api'
 import { useAuthHealth } from '../authHealth'
-import { Loading } from '../components/Notice'
+import { Loading } from '@ponywen0819/ui-kit'
 import { useDocumentTitle, useFetch } from '../hooks'
 import { useSession } from '../session'
 import type { AuthHealth, AuthResult, AuthStatus } from '../types'
@@ -23,7 +23,7 @@ function checkedText(h: AuthHealth): string {
 function StatusView({ status, health }: { status: AuthStatus; health: AuthHealth | null }) {
   const invalid = health?.state === 'invalid' // 實際驗證失敗，比依日期推算的「已授權」更準
   return (
-    <dl className="auth-status">
+    <dl className="ui-dl auth-status">
       <dt>狀態</dt>
       {status.state === 'missing' ? (
         <dd className="auth-state auth-missing">尚未授權</dd>
@@ -129,18 +129,18 @@ function AuthPanel() {
           value={token}
           onChange={(ev) => setToken(ev.target.value)}
         />
-        <button type="submit" className="auth-btn auth-primary" disabled={busy}>
+        <button type="submit" className="ui-btn ui-btn-primary" disabled={busy}>
           驗證並儲存
         </button>
       </form>
-      <p className={`auth-msg${message && message.kind !== 'info' ? ` auth-${message.kind}` : ''}`} role="status">
+      <p className={`ui-msg${message && message.kind !== 'info' ? ` ui-msg-${message.kind}` : ''}`} role="status">
         {message?.text ?? (loadError ? loadError.message : '')}
       </p>
-      <div className="auth-actions">
-        <button type="button" className="auth-btn" disabled={busy} onClick={() => void run(api.auth.test)}>
+      <div className="ui-actions">
+        <button type="button" className="ui-btn" disabled={busy} onClick={() => void run(api.auth.test)}>
           測試連線
         </button>
-        <button type="button" className="auth-btn auth-danger" disabled={busy} onClick={revoke}>
+        <button type="button" className="ui-btn ui-btn-danger" disabled={busy} onClick={revoke}>
           刪除已存的 token
         </button>
       </div>

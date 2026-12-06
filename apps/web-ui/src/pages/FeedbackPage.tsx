@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { Link, useParams, useSearchParams } from 'react-router-dom'
 import { api, ApiError } from '../api'
-import { Loading, Notice } from '../components/Notice'
+import { Loading, Notice } from '@ponywen0819/ui-kit'
 import { useDocumentTitle, useFetch, useRecovered } from '../hooks'
 import type { Mark } from '../types'
 
@@ -62,7 +62,7 @@ export function FeedbackPage() {
       <>
         <Notice title="讀取失敗">{readable(error)}</Notice>
         <p>
-          <button type="button" className="auth-btn auth-primary" onClick={() => setRetry((n) => n + 1)}>
+          <button type="button" className="ui-btn ui-btn-primary" onClick={() => setRetry((n) => n + 1)}>
             再試一次
           </button>
         </p>
@@ -101,9 +101,9 @@ export function FeedbackPage() {
       </p>
       {settled ? (
         // 在信裡按錯了：這裡就能改或取消，不必回信件、也不必在整份晨報裡找那一則
-        <div className="auth-actions">
+        <div className="ui-actions">
           {CHOICES.filter((c) => !same || c.mark !== first).map((c) => (
-            <button key={c.mark || 'clear'} type="button" className="auth-btn" disabled={busy} onClick={() => void save(c.mark)}>
+            <button key={c.mark || 'clear'} type="button" className="ui-btn" disabled={busy} onClick={() => void save(c.mark)}>
               {c.text}
             </button>
           ))}
@@ -117,7 +117,7 @@ export function FeedbackPage() {
           )}
           {!same && <p>這幾篇目前的標記不一致，確認後會統一標為 {LABEL[vote]}。</p>}
           {/* 沿用 /auth 頁的按鈕樣式 */}
-          <button type="button" className="auth-btn auth-primary" disabled={busy} onClick={() => void save(vote)}>
+          <button type="button" className="ui-btn ui-btn-primary" disabled={busy} onClick={() => void save(vote)}>
             確認標為 {LABEL[vote]}
           </button>
         </>
