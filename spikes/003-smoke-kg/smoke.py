@@ -29,7 +29,7 @@ from newsletter_shared import metrics  # noqa: E402
 metrics.record = lambda stage, **kw: print(
     f"[metrics] {stage} {json.dumps(kw, ensure_ascii=False, default=str)}", file=sys.stderr)
 
-print(f"backend={runner.backend()} ready={runner.ready()}", file=sys.stderr)
+print(f"ready={runner.ready()}", file=sys.stderr)
 auth = runner.pick_auth("smoke")
 if auth is None:  # 缺設定時 hermes 的 pick_auth 已印出原因
     raise SystemExit(2)

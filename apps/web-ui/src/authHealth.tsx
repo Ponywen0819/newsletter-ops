@@ -3,15 +3,15 @@ import { api } from './api'
 import type { AuthHealth } from './types'
 
 interface AuthHealthValue {
-  /** null ＝ 還沒問到（或問不到）：橫幅不顯示，也不報錯，離線、伺服器掛了另有連線橫幅 */
+  /** null ＝ 還沒問到（或問不到）：不顯示、也不報錯；離線、伺服器掛了另有連線橫幅 */
   health: AuthHealth | null
-  /** 重新問一次；授權頁動過 token 之後呼叫 */
+  /** 重新問一次；LLM 端點設定異動後呼叫 */
   refresh: () => void
 }
 
 const AuthHealthContext = createContext<AuthHealthValue>({ health: null, refresh: () => {} })
 
-/** 最近一次驗證的結果（worker 每天驗一次）。載入時問一次，之後每次回到這個分頁／PWA 再問一次，不必輪詢。 */
+/** LLM 端點健康：worker 每天探測一次，這裡讀最近一次的結果。載入時問一次，之後每次回到這個分頁／PWA 再問一次，不必輪詢。 */
 export function AuthHealthProvider({ children }: { children: ReactNode }) {
   const [health, setHealth] = useState<AuthHealth | null>(null)
   const refresh = useCallback(() => {

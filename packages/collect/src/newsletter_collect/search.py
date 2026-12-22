@@ -1,4 +1,4 @@
-"""搜尋層：RSS 弱的主題交給 Claude 用 WebSearch 補，程式驗收後才併進 curated。
+"""搜尋層：RSS 弱的主題交給 LLM 用 web_search 補，程式驗收後才併進 curated。
 
 要補哪些主題由程式決定（config 的 search.always，加上 curate 後 0 則的主題），不讓 LLM 自己判斷。
 LLM 只開 WebSearch，結果以固定格式的 JSON 回覆；每則由程式自己抓網址，確認連得到、標題對得上、時間在窗內。
@@ -174,11 +174,11 @@ def run(ranked: list[dict], config: dict, stamp: str, redo: set[str]) -> tuple[l
     kept: list[dict] = []
     if topics:
         print(f"[search] 要補的主題：{', '.join(topics)}", file=sys.stderr)
-        auth = runner.pick_auth("search") if runner.sdk is not None else None
-        if runner.sdk is None:
-            log["error"] = "缺 claude-agent-sdk"
+        auth = runner.pick_auth("search")
+        if not runner.ready():
+            log["error"] = runner.unavailable_hint()
         elif auth is None:
-            log["error"] = "沒有可用的 OAuth token"
+            log["error"] = "LLM 端點設定不完整（見 pick_auth 提示）"
         else:
             cfg = config.get("search", {})
             usage, sdk_error, wall = runner.run(prompt(topics, ranked, config, now), tools=TOOLS,

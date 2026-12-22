@@ -5,7 +5,6 @@ import { Layout } from './components/Layout'
 import { Loading } from '@ponywen0819/ui-kit'
 import { useOfflineSync } from './hooks'
 import { SessionProvider } from './session'
-import { AuthPage } from './pages/AuthPage'
 import { FeedbackPage } from './pages/FeedbackPage'
 import { NotFoundPage } from './pages/NotFoundPage'
 import { ReportListPage } from './pages/ReportListPage'
@@ -46,7 +45,6 @@ export function App() {
             <Route path="kg" element={later(<KgIndexPage />)} />
             <Route path="kg/item/:uids" element={later(<KgItemPage />)} />
             <Route path="kg/entity/:key" element={later(<KgEntityPage />)} />
-            <Route path="auth" element={<AuthPage />} />
             <Route path="ops" element={later(<OpsPage />)} />
             <Route path="ops/metrics" element={later(<OpsMetricsPage />)} />
             <Route path="ops/config" element={later(<OpsConfigPage />)} />

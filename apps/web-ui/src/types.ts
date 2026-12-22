@@ -1,4 +1,4 @@
-// 後端 JSON 的型別。結構定義在 shared 的 report_data.py（晨報）、auth_store.py（授權狀態）與 apps/web-server 的 server.py（API）。
+// 後端 JSON 的型別。結構定義在 shared 的 report_data.py（晨報）與 apps/web-server 的 server.py（API）。
 
 export type Mark = '+' | '-' | ''
 
@@ -114,33 +114,17 @@ export interface SearchResult {
 }
 
 export interface Session {
-  /** 這個請求是不是從本機來（經 Tunnel 進來的不算）；只有本機能看到「Claude 授權」 */
+  /** 這個請求是不是從本機來（經 Tunnel 進來的不算）；只有本機能看到「維運」 */
   local: boolean
 }
 
-export type AuthStatus =
-  | { state: 'missing' }
-  | {
-      state: 'ok' | 'expiring' | 'expired'
-      /** token 的尾 4 碼；完整的 token 不會回傳 */
-      tail: string
-      saved_at: string
-      expires_at: string
-      days_left: number
-    }
-
-/** 最近一次驗證的結果（GET /api/auth-health，所有人都讀得到，所以不含驗證訊息） */
+/** LLM 端點健康：worker 每天探測一次、結果寫進 state/auth_health.json（GET /api/auth-health，所有人都讀得到，所以不含探測細節） */
 export interface AuthHealth {
   /** state 的意思見 apps/web-server/README.md */
   state: 'ok' | 'expiring' | 'missing' | 'invalid' | 'unknown'
   kind: string
-  /** 最近一次驗證的時間（ISO）；還沒驗證過是 null */
+  /** 最近一次探測的時間（ISO）；還沒探測過是 null */
   checked_at: string | null
-}
-
-export interface AuthResult {
-  message: string
-  status: AuthStatus
 }
 
 // ---- 知識圖譜（apps/web-server 的 kg.py；事件狀態的規則在 shared 的 kg_store.py）----

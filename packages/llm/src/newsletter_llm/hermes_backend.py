@@ -1,7 +1,6 @@
 #!/usr/bin/env python3
-"""Hermes 後端：用 Hermes Agent 的 AIAgent（本地模型、OpenAI 相容端點）跑與
-Claude 後端相同的契約。由 NEWSLETTER_LLM_BACKEND=hermes 選擇；預設仍是 claude，
-遷移期間雙軌並存（见 AGENTS.md/README 的遷移說明）。
+"""Hermes 後端：用 Hermes Agent 的 AIAgent（本地模型、OpenAI 相容端點）跑
+runner 定義的契約，是 runner 唯一的後端（claude 後端已移除）。
 
 設定（環境變數）：
   NEWSLETTER_LLM_BASE_URL   本地模型端點，預設 http://user-ubuntu:8080/v1
@@ -22,6 +21,7 @@ Claude 後端相同的契約。由 NEWSLETTER_LLM_BACKEND=hermes 選擇；預設
 
 from __future__ import annotations
 
+import contextlib
 import functools
 import os
 import sys
@@ -36,23 +36,23 @@ DEFAULT_MODEL = "Qwen4-35B-A3B"
 INSTALL_HINT = (
     "Hermes 後端不可用：缺 hermes-agent。部署映像請安裝 "
     "git+https://github.com/NousResearch/hermes-agent.git@a6a705983d77be85fa50121eb5f7768f4f6c321d"
-    "（搜尋後端另需 ddgs）；或先用 NEWSLETTER_LLM_BACKEND=claude 走舊路"
+    "（搜尋後端另需 ddgs）"
 )
 
+# probe() 用的最小驗證提示：一個回合、不開工具，只問端點可達＋金鑰正確。
+CHECK_PROMPT = "Reply with the single word: ok"
+
 # claude 工具名 → hermes toolset。檔案三件都在 file toolset（粒度比 claude 的
-# 單工具放行粗，writer 遷移時（step 3）再收緊）；WebSearch 走 web toolset
-# （預設後端 ddgs/DuckDuckGo，免金鑰）。WebFetch/Skill 尚未遷移，遇到就明確
-# 報錯，避免 silently 少工具還照常跑。
+# 單工具放行粗）；WebSearch 走 web toolset（預設後端 ddgs/DuckDuckGo，免金鑰）。
+# Skill 由 system_prompt 注入補足、WebFetch 由自訂 web_fetch 工具補足（見 _toolsets_for）。
 TOOLSET_FOR_CLAUDE_TOOL = {
     "Read": "file",
     "Write": "file",
     "Edit": "file",
     "WebSearch": "web",
 }
-NOT_MIGRATED = {
-    "WebFetch": "step 2（自訂 web_fetch 工具，Python httpx 抓取＋公網驗證）",
-    "Skill": "step 3（SKILL.md 轉純 prompt 檔注入）",
-}
+# Hermes 後端尚未支援之工具的Fallback 說明（Skill/WebFetch 現已由 _toolsets_for 處理）
+NOT_MIGRATED: dict = {}
 
 # hermes 工具名 → claude 詞彙：呼叫端（如 search.py 過濾 c["tool"]=="WebSearch"）
 # 不用改。沒在表裡的工具保留原名。
@@ -61,7 +61,12 @@ HERMES_TO_CLAUDE = {
     "read_file": "Read",
     "write_file": "Write",
     "patch": "Edit",
+    "web_fetch": "WebFetch",
 }
+
+# 自訂工具（report_check、web_fetch 等）的 toolset：經 registry.register 註冊，
+# 與內建工具同一機制，靠 enabled_toolsets 挑選。
+CUSTOM_TOOLSET = "newsletter"
 
 @functools.lru_cache(maxsize=1)
 def _load():
@@ -103,14 +108,14 @@ def config_error(cfg: dict | None = None) -> str | None:
 
 def pick_auth(tag: str):
     """hermes 版 pick_auth：沒有 OAuth 概念，只驗證本地端設定。呼叫端用法不變
-    （回傳的 auth.token 傳給 run() 會被忽略）。設定不全時回 None 并印提示。"""
-    from newsletter_shared import auth_store
+    （回傳的 auth.token 傳給 run() 會被忽略）。設定不全時回 None 並印提示。"""
+    from newsletter_llm.runner import Auth
 
     err = config_error()
     if err:
         print(f"[{tag}] {err}", file=sys.stderr)
         return None
-    return auth_store.Auth("hermes-config", "")
+    return Auth("hermes-config", "")
 
 
 @dataclass
@@ -147,10 +152,11 @@ def classify_failure(text: str) -> str:
 class _Accumulator:
     """收集工具事件；名稱轉回 claude 詞彙，餵給 Usage 相容的 calls/tools。"""
 
-    def __init__(self):
+    def __init__(self, on_tool=None):
         self.calls: list = []
         self.tools: dict = {}
         self._pending: dict = {}
+        self._on_tool = on_tool  # (claude_name, args) -> None；給呼叫端串流狀態事件
 
     @staticmethod
     def _claude_name(name: str) -> str:
@@ -160,6 +166,9 @@ class _Accumulator:
         cn = self._claude_name(name)
         self._pending[call_id] = (cn, time.monotonic())
         self.calls.append({"tool": cn, "input": args})
+        if self._on_tool is not None:
+            with contextlib.suppress(Exception):  # 事件回呼不可中斷執行
+                self._on_tool(cn, args)
 
     def complete(self, call_id, name, args, result):
         cn, t0 = self._pending.pop(call_id, (self._claude_name(name), None))
@@ -171,11 +180,25 @@ class _Accumulator:
             self.tools[cn] = prev
 
 
-def _toolsets_for(tools: list):
-    """claude 工具名列表 → (hermes toolsets, 尚未遷移的工具名)。"""
+def _toolsets_for(tools: list, custom_tool_names: frozenset = frozenset(),
+                  system_prompt: str | None = None) -> tuple[list, list]:
+    """claude 工具名列表 → (hermes toolsets, 尚未解析的工具名)。
+    Skill 由 system_prompt 注入補足（不需工具）；WebFetch 由自訂 web_fetch 工具補足。"""
     toolsets: list = []
     unresolved: list = []
     for t in tools or []:
+        if t == "Skill":
+            if system_prompt:
+                continue
+            unresolved.append("Skill（需要 system_prompt）")
+            continue
+        if t == "WebFetch":
+            if "web_fetch" in custom_tool_names:
+                if CUSTOM_TOOLSET not in toolsets:
+                    toolsets.append(CUSTOM_TOOLSET)
+                continue
+            unresolved.append("WebFetch（需要自訂 web_fetch 工具）")
+            continue
         ts = TOOLSET_FOR_CLAUDE_TOOL.get(t)
         if ts is None:
             unresolved.append(t)
@@ -263,10 +286,49 @@ def _build_params(cfg: dict, model: str, toolsets: list, registry, max_turns: in
     return params
 
 
+def _register_custom_tools(registry, custom_tools: list) -> None:
+    """把呼叫端提供的自訂工具註冊進 hermes registry（newsletter toolset）。
+    handler 契約同內建工具：handler(args: dict, **kw) -> str。
+    override=True：每次 run 可重註冊同名工具（如 report_check 的 stamp 每次不同）。"""
+    for ct in custom_tools:
+        registry.register(
+            name=ct["name"], toolset=CUSTOM_TOOLSET,
+            schema={"name": ct["name"], "description": ct.get("description", ""),
+                    "parameters": ct.get("parameters", {"type": "object", "properties": {}})},
+            handler=ct["handler"], override=True,
+        )
+
+
+def _prepare(tools: list, custom_tools: list | None, system_prompt: str | None,  # noqa: PLR0913, PLR0917
+             registry, on_message, tag: str) -> tuple[list, _Accumulator]:
+    """解析 toolsets、註冊自訂工具、組事件累積器。有未解析工具時拋 NotImplementedError。"""
+    custom_names = frozenset(ct.get("name") for ct in (custom_tools or []))
+    toolsets, unresolved = _toolsets_for(tools, custom_names, system_prompt)
+    if unresolved:
+        details = "；".join(f"{u}（{NOT_MIGRATED.get(u, '尚未遷移')}）" for u in unresolved)
+        raise NotImplementedError(f"Hermes 後端尚未支援 {details}；請改用已支援的工具或以自訂工具補足")
+    if custom_tools:
+        _register_custom_tools(registry, custom_tools)
+        if CUSTOM_TOOLSET not in toolsets:
+            toolsets.append(CUSTOM_TOOLSET)
+
+    def _on_tool(cn, args):
+        try:
+            on_message({"type": "tool_start", "tool": cn, "input": args})
+        except Exception as exc:
+            print(f"[{tag}] on_message 例外（忽略）：{exc}", file=sys.stderr)
+
+    return toolsets, _Accumulator(on_tool=_on_tool if on_message is not None else None)
+
+
 def run(prompt: str, *, tools: list, max_turns: int, token, tag: str,  # noqa: PLR0913
-        on_message=None, **options):
+        on_message=None, system_prompt: str | None = None, custom_tools: list | None = None,
+        **options):
     """與 runner.run 同契約回 (usage, error, wall)。token 被忽略（本地端沒有
     OAuth token 概念）；options 只認 model（claude 名會映射到本地模型）。
+    system_prompt：暫時性系統提示（如 writer 的 news-digest 規則）經
+    ephemeral_system_prompt 注入。custom_tools：[{"name","description",
+    "parameters","handler"}]，註冊進 newsletter toolset 供模型呼叫。
 
     注意：in-process 跑，死 endpoint 的「等待網路」模式無法由本模組中斷，
     靠外層（worker 每步時限）強制 kill。"""
@@ -279,15 +341,11 @@ def run(prompt: str, *, tools: list, max_turns: int, token, tag: str,  # noqa: P
         err = config_error(cfg)
         if err:
             raise RuntimeError(err)
-        toolsets, unresolved = _toolsets_for(tools)
-        if unresolved:
-            details = "；".join(f"{u}（{NOT_MIGRATED.get(u, '尚未遷移')}）" for u in unresolved)
-            raise NotImplementedError(
-                f"Hermes 後端尚未支援 {details}；這個階段請先用 NEWSLETTER_LLM_BACKEND=claude"
-            )
+        toolsets, acc = _prepare(tools, custom_tools, system_prompt, registry, on_message, tag)
         model = _resolve_model(options.get("model"), cfg)
-        acc = _Accumulator()
         params = _build_params(cfg, model, toolsets, registry, max_turns, acc, on_message, tag)
+        if system_prompt:
+            params["ephemeral_system_prompt"] = system_prompt
         agent = AIAgent(**params)
         res = agent.run_conversation(user_message=prompt)
         usage = _normalize(res, model, acc)
@@ -307,10 +365,8 @@ def run(prompt: str, *, tools: list, max_turns: int, token, tag: str,  # noqa: P
 
 
 def probe() -> dict:
-    """最小呼叫（無工具、1 輪）：驗證本地端可達＋金鑰正確。回傳與 claude 版
-    probe 同形狀（ok/kind/message/api_key_source），auth_check 不用區分後端。"""
-    from newsletter_llm.runner import CHECK_PROMPT
-
+    """最小呼叫（無工具、1 輪）：驗證本地端可達＋金鑰正確。回傳
+    {ok, kind, message, api_key_source}，auth_check 直接輸出這行 JSON。"""
     usage, error, _ = run(CHECK_PROMPT, tools=[], max_turns=1, token="", tag="probe")
     if usage.result is None:
         return {"ok": False, "kind": "other",

@@ -93,8 +93,8 @@ describe('sw.js', () => {
     expect(source()).toContain('api/(today|reports(/')
   })
 
-  it('絕不碰會寫入、因請求而異、或必須打到網路的 API：auth、session、feedback、heartbeat', () => {
-    expect(source()).not.toMatch(/api\/(auth|session|feedback|heartbeat)/)
+  it('絕不碰會寫入、因請求而異、或必須打到網路的 API：session、端點健康、feedback、heartbeat', () => {
+    expect(source()).not.toMatch(/api\/(auth|session|feedback|heartbeat)/) // auth 同時守住 /api/auth-health
   })
 
   it('頁面（api.ts）離線時讀的 cache 就是這裡寫的那個；NetworkFirst 有保險逾時', () => {

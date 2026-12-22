@@ -5,8 +5,6 @@ import type {
   AskRequest,
   AsksPayload,
   AuthHealth,
-  AuthResult,
-  AuthStatus,
   FeedbackStats,
   FeedbackTarget,
   KgEntities,
@@ -138,7 +136,7 @@ async function askStream(body: AskRequest, onEvent: (event: AskEvent) => void, s
 
 export const api = {
   session: () => request<Session>('/api/session'),
-  /** 不在 auth 底下：/api/auth* 只限本機，這個給所有人看（橫幅用） */
+  /** LLM 端點健康：worker 每天探測、寫進 state/auth_health.json；所有人都讀得到，不含探測細節 */
   authHealth: () => request<AuthHealth>('/api/auth-health'),
   today: () => cachedRead<TodayPayload>('/api/today'),
   reports: () => cachedRead<{ reports: ReportSummary[] }>('/api/reports').then((r) => r.reports),
@@ -164,16 +162,10 @@ export const api = {
     const saved = results.flatMap((r) => (r.status === 'fulfilled' ? [r.value] : []))
     return { saved, failed: saved.length < uids.length }
   },
-  auth: {
-    status: () => request<AuthStatus>('/api/auth'),
-    saveToken: (token: string) => request<AuthResult>('/api/auth/token', { token }),
-    test: () => request<AuthResult>('/api/auth/test', {}),
-    revoke: () => request<AuthResult>('/api/auth/revoke', {}),
-  },
   /** 晨報追問：不走離線快取 */
   askStream,
   asks: (date: string) => request<AsksPayload>(`/api/asks?date=${encodeURIComponent(date)}`),
-  /** /ops 維運：和 /api/auth* 一樣只限本機（入口閘門擋），不進離線副本 */
+  /** /ops 維運：只限本機（入口閘門擋），不進離線副本 */
   ops: {
     status: () => request<OpsStatus>('/api/ops'),
     /** 轉給 worker 立刻開始；from 只有 run 用。worker 正在跑時 409 */

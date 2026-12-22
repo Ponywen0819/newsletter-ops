@@ -52,7 +52,7 @@ def test_switches_broken_file(steps):
 
 
 def test_daily_off_skips_pipeline(steps):
-    """每日流程關著：不跑；認證驗證照常（不是蒐集）。status 沒有下次執行時間。"""
+    """每日流程關著：不跑；LLM 端點檢查照常（不是蒐集）。status 沒有下次執行時間。"""
     service = service_for(steps, time(0, 0), time(0, 0))
     service.set_switch("daily", False)
     service.tick(datetime.now(timezone.utc))

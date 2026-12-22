@@ -7,7 +7,7 @@
   compare DATE [--no-run]                           測試區用正式區那天的素材重寫報告，和正式區那份比較
   outbox [--name NAME]                              測試區「寄出」的信（logs/outbox/），存成可以開的 HTML
   seed [--root DIR] [--keep-dates] [--force]        本機開發用的範例資料（deploy/sample-data/）
-  status                                            兩區的 worker、token、最近一次執行
+  status                                            兩區的 worker、最近一次執行
   restore-feedback FILE [--to-local]                回饋備份信的附件還原到測試區（或本機），順便檢查備份能不能用
 
 設定（環境變數，或 repo 根目錄 .env 裡同名的行）：
@@ -20,7 +20,7 @@
 
 做法：在 worker 容器裡跑一小段 Python（這個檔裡標「容器內」的函式，經 `python -c` 送進去），所以正式區不用先部署新版。
 對正式區只讀：打包時拿 pipeline 鎖（每日流程在跑就不打包），知識圖譜用唯讀連線從 Postgres 匯出成快照裡的 state/kg.json，不會寫入正式區。
-不搬 oauth_token.json、auth_health.json、last_job.json、logs/：兩區的 token 本來就分開，執行紀錄各記各的。
+不搬 auth_health.json、last_job.json、logs/：執行紀錄各記各的。
 """
 from __future__ import annotations
 
@@ -238,7 +238,7 @@ def list_dir(root, name):
 
 
 def env_status(root):
-    """worker 的 /status、token 狀態、最近的報告。"""
+    """worker 的 /status、最近的報告。"""
     import urllib.request
     out = {}
     try:
@@ -246,11 +246,6 @@ def env_status(root):
             out["worker"] = json.loads(resp.read())
     except Exception as exc:
         out["worker"] = {"error": f"{type(exc).__name__}: {exc}"}
-    try:
-        from newsletter_shared import auth_store
-        out["token"] = auth_store.status(auth_store.token_path(root))
-    except Exception as exc:
-        out["token"] = {"state": f"error: {exc}"}
     reports = sorted(p.stem for p in (root / "reports").glob("*.md")) if (root / "reports").is_dir() else []
     out["reports"] = {"count": len(reports), "latest": reports[-1] if reports else None}
     fb = root / FEEDBACK
@@ -619,7 +614,7 @@ def cmd_seed(args, env) -> int:
 # ---- 兩區狀態 ----
 
 def format_status(name: str, st: dict) -> list[str]:
-    w, tok, rec = st.get("worker", {}), st.get("token", {}), (st.get("worker") or {}).get("last") or {}
+    w, rec = st.get("worker", {}), (st.get("worker") or {}).get("last") or {}
     lines = [f"[{name}]"]
     if "error" in w:
         lines.append(f"  worker：連不到（{w['error']}）")
@@ -631,8 +626,6 @@ def format_status(name: str, st: dict) -> list[str]:
         result = "還在跑" if not rec.get("finished_at") else ("成功" if rec.get("exit_code") == 0 else
                                                              f"失敗 exit {rec.get('exit_code')}（{rec.get('step')}）")
         lines.append(f"  最近一次執行：{rec.get('date')} {rec.get('trigger')}，{result}")
-    left = f"，剩 {tok['days_left']} 天" if "days_left" in tok else ""
-    lines.append(f"  token：{tok.get('state')}{left}")
     rep = st.get("reports", {})
     lines.append(f"  報告：{rep.get('count', 0)} 份，最新 {rep.get('latest') or '—'}；回饋 {st.get('feedback_rows', 0)} 列")
     return lines
@@ -731,7 +724,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--root", default=str(REPO), help="資料根目錄，預設 repo 根")
     p.add_argument("--keep-dates", action="store_true", help="不把日期平移到今天")
     p.add_argument("--force", action="store_true", help="已有資料也覆蓋")
-    sub.add_parser("status", help="兩區的 worker、token、最近一次執行")
+    sub.add_parser("status", help="兩區的 worker、最近一次執行")
     p = sub.add_parser("restore-feedback", help="回饋備份還原到測試區（或本機）")
     p.add_argument("file", help="備份信的附件 feedback-YYYY-MM-DD.jsonl")
     p.add_argument("--to-local", action="store_true")

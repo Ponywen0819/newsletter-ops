@@ -85,20 +85,19 @@ describe('快取讀取：細節', () => {
 })
 
 describe('不經過閘門的請求：行為不變', () => {
-  it('session、auth、feedback（GET 與 POST）不探測、不讀快取，連不上時照樣報錯', async () => {
+  it('session、端點健康、feedback（GET 與 POST）不探測、不讀快取，連不上時照樣報錯', async () => {
     const match = stubCaches({})
     const net = mockFetch({
       'GET /api/heartbeat': () => ({ status: 502, json: {} }),
       'GET /api/session': () => ({ json: { local: false } }),
-      'GET /api/auth': () => ({ json: { state: 'missing' } }),
+      'GET /api/auth-health': () => ({ json: { state: 'unknown', kind: 'unchecked', checked_at: null } }),
       'GET /api/feedback/abc': () => ({ json: { uid: 'abc' } }),
       'POST /api/feedback': () => ({ json: { uid: 'abc', mark: '+' } }),
     })
     await api.session()
-    await api.auth.status()
+    await api.authHealth()
     await api.feedbackTarget('abc')
     await api.feedback('abc', '+')
-    await expect(api.auth.test()).rejects.toThrow() // 沒有路由 → 404，不是 AuthExpiredError 也不是快取
     expect(paths(net)).not.toContain('/api/heartbeat')
     expect(match).not.toHaveBeenCalled()
   })

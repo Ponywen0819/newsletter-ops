@@ -2,22 +2,19 @@
 from __future__ import annotations
 
 import json
-import os
 import threading
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from types import SimpleNamespace
 from urllib.parse import quote
 
 import psycopg
 import pytest
 
-from newsletter_shared import auth_health, auth_store, feedback, kg_flags, kg_store
+from newsletter_shared import auth_health, feedback, kg_flags, kg_store
 
 from helpers import served
 
-from newsletter_web_server.auth import STALE_AFTER
-from newsletter_web_server.server import IMMUTABLE, MAX_BODY, Site
+from newsletter_web_server.server import IMMUTABLE, MAX_BODY, STALE_AFTER, Site
 
 
 UID_A, UID_B, UID_C = "0123456789abcdef", "1111111111111111", "2222222222222222"
@@ -383,7 +380,7 @@ def test_reports(req, site: Site, root: Path, uid_a: str) -> None:
 
 def test_static(req, shell: str) -> None:
     # 前端：路由一律回 index.html（含 CSP）；沒有行內腳本與樣式
-    for path in ("/", "/reports", "/reports/", "/reports/2026-09-28", "/reports/2026-01-01", "/auth", "/stats",
+    for path in ("/", "/reports", "/reports/", "/reports/2026-09-28", "/reports/2026-01-01", "/stats",
                  "/feedback/0123456789abcdef", "/feedback/0123456789abcdef,1111111111111111"):
         status, headers, body = req("GET", path)
         assert status == 200 and body == shell, (path, status)
@@ -391,7 +388,7 @@ def test_static(req, shell: str) -> None:
         assert "default-src 'self'" in headers["content-security-policy"] and "frame-ancestors 'none'" in headers["content-security-policy"]
     assert "<style" not in shell and "<script>" not in shell
     # 不認得的路徑：同一份 index.html，但狀態碼是 404（前端畫「找不到頁面」）
-    for path in ("/nope", "/reports/abc", "/api", "/reports/2026-09-28/x", "/feedback/0123456789abcdef,"):
+    for path in ("/nope", "/auth", "/reports/abc", "/api", "/reports/2026-09-28/x", "/feedback/0123456789abcdef,"):
         status, _, body = req("GET", path)
         assert status == 404 and body == shell, (path, status)
     # 靜態檔：assets 帶 hash 長期快取，其他每次確認；類型照副檔名
@@ -502,196 +499,25 @@ def test_feedback(req, site: Site, root: Path, shell: str, uids: tuple[str, str,
     assert site.reports.feedback_path.read_text(encoding="utf-8") == before
 
 
-SECRET = "sk-ant-oat01-" + "Kp4" * 14
-
-
-@pytest.fixture
-def t(tmp_path):
-    secret = SECRET
-
-    # --- 整個 HTTP 流程（假的 checker，不呼叫 Claude）---
-    uid = "0123456789abcdef"
-    checked: list[str] = []
-    outcome = {"v": {"ok": True, "kind": "ok", "message": "驗證通過"}}
-
-    def checker(token: str) -> dict:
-        checked.append(token)
-        return outcome["v"]
-
-    seen: list[str] = []
-
-    root = tmp_path
-    (root / "reports").mkdir()
-    (root / "reports" / "2026-09-28.md").write_text(
-        f"# 每日晨間簡報 2026-09-28\n\n<!-- subject: x -->\n\n> **今日頭條：** y\n\n## 科技\n\n"
-        f"**[t](https://a.example/1)**\n\n- a\n<!-- mark:    uid={uid} -->\n", encoding="utf-8")
-    (root / "apps" / "web-ui" / "dist").mkdir(parents=True)
-    (root / "apps" / "web-ui" / "dist" / "index.html").write_text("<!doctype html><div id=root></div>", encoding="utf-8")
-    site = Site(root, today=lambda: "2026-09-28", checker=checker)
-
-    with served(site) as raw_req:
-        def req(method, path, headers=None, body=None):
-            status, _, text = raw_req(method, path, headers, body)
-            seen.append(text)
-            return status, text
-
-        def post(path, body, headers=None):
-            status, text = req("POST", path, headers, body)
-            return status, json.loads(text)
-
-        def get(path, headers=None):
-            status, text = req("GET", path, headers)
-            return status, json.loads(text)
-
-        missing = {"state": "missing", "kind": "missing", "checked_at": None}
-        other = "sk-ant-oat01-" + "Zz1" * 14
-        t = SimpleNamespace(site=site, req=req, get=get, post=post, secret=secret, other=other,
-                            checked=checked, outcome=outcome, uid=uid, missing=missing, root=root)
-        yield t
-
-        # 完整 token 不能出現在任何回應裡
-        assert not any(secret in text or other in text for text in seen)
-
-
-def test_auth_access(t) -> None:
-    """web 不做身分判斷（交給入口閘門）：/auth、/api/auth* 照常提供，session 一律說可以管理。"""
-    req, get, post, uid, missing = t.req, t.get, t.post, t.uid, t.missing
-    assert get("/api/session") == (200, {"local": True})
-    assert get("/api/auth") == (200, {"state": "missing"})
-    assert req("GET", "/auth")[0] == 200
-    assert get("/api/auth-health") == (200, missing)
-    assert post("/api/auth/revoke", {})[0] == 200
-    # 一般功能照常：讀報告、按 👍／👎
-    assert get("/api/today")[0] == 200 and get("/api/heartbeat") == (200, {"ok": True})
-    assert post("/api/feedback", {"uid": uid, "mark": "+"})[0] == 200
-    assert uid in (t.root / "state" / "feedback.jsonl").read_text(encoding="utf-8")
-
-
-def test_auth_token(t) -> None:
-    import stat
-
-    site, req, get, post, secret, other, checked, outcome = t.site, t.req, t.get, t.post, t.secret, t.other, t.checked, t.outcome
-
-    # 輸入檢查：不呼叫 checker
-    assert req("POST", "/api/auth/token", None, b"not json")[0] == 400
-    status, body = post("/api/auth/token", {"nope": 1})
-    assert status == 400 and "token" in body["error"]
-    for bad in ("", "   ", "short", "x" * 600, "has space " + "y" * 30, "line\nbreak" + "y" * 30):
-        status, body = post("/api/auth/token", {"token": bad})
-        assert status == 400, bad
-    assert req("POST", "/api/auth/token", {"Content-Type": "application/x-www-form-urlencoded"}, b"token=x")[0] == 415
-    assert req("POST", "/auth/token", None, {"token": secret})[0] == 404
-    assert not checked
-
-    # 貼上有效的 token（前後有空白）：驗證 → 儲存，權限 600，回應不含完整 token
-    status, body = post("/api/auth/token", {"token": f"  {secret}\n"})
-    assert status == 200 and body["message"] == "驗證通過，已儲存", body
-    assert checked == [secret] and body["status"]["state"] == "ok" and body["status"]["tail"] == secret[-4:]
-    assert auth_store.load(site.auth.token_path)["token"] == secret
-    assert os.name == "nt" or stat.S_IMODE(site.auth.token_path.stat().st_mode) == 0o600  # Windows 沒有 POSIX 權限位
-    assert get("/api/auth")[1] == body["status"] and secret not in req("GET", "/api/auth")[1]
-    status, health = get("/api/auth-health")
-    assert status == 200 and health["state"] == "ok" and health["kind"] == "ok" and health["checked_at"], health
-
-    # 驗證失敗：各種原因都不能洗掉原本的 token
-    for v, want, text in (({"ok": False, "kind": "auth", "message": "401"}, 422, "授權失敗"),
-                          ({"ok": False, "kind": "quota", "message": "429"}, 422, "額度用完"),
-                          ({"ok": False, "kind": "other", "message": "boom"}, 422, "驗證失敗"),
-                          ({"ok": False, "kind": "timeout", "message": "逾時"}, 504, "逾時"),
-                          ({"ok": False, "kind": "env", "message": "沒有 SDK"}, 503, "SDK")):
-        outcome["v"] = v
-        status, body = post("/api/auth/token", {"token": other})
-        assert status == want and text in body["error"] and other not in body["error"], (v, status, body)
-        assert auth_store.load(site.auth.token_path)["token"] == secret, v
-    assert checked[-1] == other
-    assert get("/api/auth-health")[1] == health
-
-    # 驗證正在進行時再送一個：409，不另開子程序
-    outcome["v"] = {"ok": True, "kind": "ok", "message": ""}
-    n = len(checked)
-    assert site.auth._check_lock.acquire(blocking=False)
-    try:
-        status, body = post("/api/auth/token", {"token": other})
-    finally:
-        site.auth._check_lock.release()
-    assert status == 409 and len(checked) == n and auth_store.load(site.auth.token_path)["token"] == secret
-
-    # 測試連線：用已存的 token；失敗只回報，不改狀態
-    status, body = post("/api/auth/test", {})
-    assert status == 200 and body["message"] == "連線正常" and checked[-1] == secret
-    outcome["v"] = {"ok": False, "kind": "auth", "message": "401"}
-    status, body = post("/api/auth/test", {})
-    assert status == 422 and auth_store.load(site.auth.token_path)["token"] == secret
-    assert get("/api/auth-health")[1]["state"] == "invalid" and get("/api/auth-health")[1]["kind"] == "auth"
-    outcome["v"] = {"ok": False, "kind": "quota", "message": "SECRET-DETAIL"}
-    post("/api/auth/test", {})
-    status, text = req("GET", "/api/auth-health")
-    assert json.loads(text)["state"] == "unknown" and "SECRET-DETAIL" not in text
-    outcome["v"] = {"ok": False, "kind": "api_key", "message": "x"}
-    post("/api/auth/test", {})
-    assert get("/api/auth-health")[1]["state"] == "invalid"
-    outcome["v"] = {"ok": True, "kind": "ok", "message": ""}
-    post("/api/auth/test", {})
-    assert get("/api/auth-health")[1]["state"] == "ok"
-
-
-def test_auth_lifecycle(t) -> None:
-    from datetime import timedelta, timezone
-    from unittest import mock
-
-    site, get, post, secret, missing = t.site, t.get, t.post, t.secret, t.missing
-    auth_store.save(secret, site.auth.token_path)
-    assert post("/api/auth/test", {})[0] == 200  # 前提：驗證過一次，結果正常
-
-    # 即將到期的提醒（以儲存時間推算）
-    auth_store.save(secret, site.auth.token_path, datetime.now(timezone.utc) - timedelta(days=345))
-    status, st = get("/api/auth")
-    assert st["state"] == "expiring" and 0 <= st["days_left"] <= 30, st
-    assert get("/api/auth-health")[1]["state"] == "expiring"
-    auth_store.save(secret, site.auth.token_path, datetime.now(timezone.utc) - timedelta(days=400))
-    assert get("/api/auth")[1]["state"] == "expired"
-    assert get("/api/auth-health")[1]["state"] == "expiring"
-
-    # 刪除：只移除本機檔案；沒有 token 時 test 是 404
-    status, body = post("/api/auth/revoke", {})
-    assert status == 200 and "已刪除" in body["message"] and body["status"]["state"] == "missing"
-    assert not site.auth.token_path.exists()
-    status, body = post("/api/auth/revoke", {})
-    assert status == 200 and "本來就沒有" in body["message"]
-    assert post("/api/auth/test", {})[0] == 404
-    assert get("/api/auth-health")[1] == missing
-
-    # 最近的驗證結果來自 state/auth_health.json（worker 定時寫）：web 重啟不會丟，太久沒更新就不能再說正常
-    auth_store.save(secret, site.auth.token_path)
-    assert get("/api/auth-health")[1] == {"state": "unknown", "kind": "unchecked", "checked_at": None}
+def test_llm_health(req, root: Path) -> None:
+    """LLM 端點健康（後端中立）：讀 worker 每天探測寫進 state/auth_health.json 的結果；
+    沒探測過說 unchecked，太久沒更新說 stale，不能說「正常」。"""
+    assert _get(req, "/api/auth-health") == (200, {"state": "unknown", "kind": "unchecked", "checked_at": None})
+    path = auth_health.health_path(root)
     at = datetime.now(timezone.utc).replace(microsecond=0)
-    auth_health.write(True, "ok", site.auth.health_path, at)
-    assert get("/api/auth-health")[1] == {"state": "ok", "kind": "ok", "checked_at": at.isoformat()}
-    assert Site(site.auth.health_path.parent.parent, checker=lambda _: {}).auth.health()["state"] == "ok"  # 新的 web 程序讀得到
-    auth_health.write(False, "auth", site.auth.health_path, at)
-    assert get("/api/auth-health")[1]["state"] == "invalid"
-    late = at + STALE_AFTER + timedelta(seconds=1)
-    assert site.auth.health(late) == {"state": "unknown", "kind": "stale", "checked_at": at.isoformat()}
-    assert site.auth.health(at + STALE_AFTER)["state"] == "invalid"
-    with mock.patch.dict(os.environ, {auth_store.TOKEN_ENV: "env-" + "e" * 20}):  # 環境變數裡的 token 不算來源
-        auth_store.delete(site.auth.token_path)
-        assert get("/api/auth-health")[1] == missing
-        auth_store.save(secret, site.auth.token_path)
-    assert post("/api/auth/revoke", {})[0] == 200 and not site.auth.health_path.exists()  # 刪 token 連結果一起清
-    assert not hasattr(site.auth, "monitor") and not hasattr(site.auth, "check_now")  # 定時驗證在 worker
-    auth_store.delete(site.auth.token_path)
+    auth_health.write(True, "ok", path, at)
+    assert _get(req, "/api/auth-health") == (200, {"state": "ok", "kind": "ok", "checked_at": at.isoformat()})
+    auth_health.write(False, "auth", path, at)
+    assert _get(req, "/api/auth-health") == (200, {"state": "invalid", "kind": "auth", "checked_at": at.isoformat()})
+    auth_health.write(False, "quota", path, at)  # 額度問題不是端點設定問題，只說 unknown
+    assert _get(req, "/api/auth-health")[1]["state"] == "unknown"
+    old = at - STALE_AFTER - timedelta(seconds=1)
+    auth_health.write(True, "ok", path, old)
+    assert _get(req, "/api/auth-health") == (200, {"state": "unknown", "kind": "stale", "checked_at": old.isoformat()})
 
 
-def test_unknown_post_keeps_token(t) -> None:
-    """未知的 POST /api/xxx 回 404，且不會誤觸 revoke_token 刪除已存的 token。"""
-    site, req, post, secret = t.site, t.req, t.post, t.secret
-    assert post("/api/auth/token", {"token": secret})[0] == 200
-    assert auth_store.load(site.auth.token_path)["token"] == secret
-    assert site.auth.health_path.exists()
-
-    for path in ("/api/xxx", "/api/auth/unknown"):
-        status, body = post(path, {})
-        assert status == 404 and body == {"error": "not found"}, (path, status, body)
-    assert req("POST", "/api/xxx")[0] == 404
-    assert auth_store.load(site.auth.token_path)["token"] == secret
-    assert site.auth.health_path.exists()
+def test_auth_endpoints_removed(req) -> None:
+    """OAuth token 頁與 API 已移除：舊路徑一律 404；只剩健康檢查讀得到。"""
+    assert _get(req, "/api/auth")[0] == 404
+    for path in ("/api/auth/token", "/api/auth/test", "/api/auth/revoke", "/api/xxx"):
+        assert req("POST", path, {"Content-Type": "application/json"}, b"{}")[0] == 404, path

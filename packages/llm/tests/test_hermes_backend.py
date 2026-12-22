@@ -19,7 +19,6 @@ from newsletter_llm import runner
 
 @pytest.fixture
 def hermes_env(monkeypatch):
-    monkeypatch.setenv(runner.BACKEND_ENV, "hermes")
     monkeypatch.setenv("NEWSLETTER_LLM_API_KEY", "test-…-key")
     monkeypatch.setenv("NEWSLETTER_LLM_BASE_URL", "http://example.invalid/v1")
     monkeypatch.setenv("NEWSLETTER_LLM_MODEL", "Qwen4-35B-A3B")
@@ -27,23 +26,13 @@ def hermes_env(monkeypatch):
 
 @pytest.fixture
 def no_hermes(monkeypatch):
-    """讓 _load 抛 ImportError（模擬沒裝 hermes-agent 的環境）。"""
+    """讓 _load 拋 ImportError（模擬沒裝 hermes-agent 的環境）。"""
     def _boom():
         raise ImportError(hb.INSTALL_HINT)
     monkeypatch.setattr(hb, "_load", _boom)
 
 
-# --- 後端選擇 ---
-
-def test_backend_default_is_claude(monkeypatch):
-    monkeypatch.delenv(runner.BACKEND_ENV, raising=False)
-    assert runner.backend() == "claude"
-
-
-def test_backend_env(monkeypatch):
-    monkeypatch.setenv(runner.BACKEND_ENV, " hermes ")
-    assert runner.backend() == "hermes"
-
+# --- 後端可用性 ---
 
 def test_ready_hermes_without_hermes(hermes_env, no_hermes):
     assert runner.ready() is False
@@ -54,16 +43,10 @@ def test_ready_hermes_with_hermes(hermes_env, monkeypatch):
     assert runner.ready() is True
 
 
-def test_ready_claude_uses_sdk(monkeypatch):
-    monkeypatch.delenv(runner.BACKEND_ENV, raising=False)
-    assert runner.ready() is (runner.sdk is not None)
-
-
-def test_unavailable_hint_mentions_backend(monkeypatch):
-    monkeypatch.setenv(runner.BACKEND_ENV, "hermes")
-    assert "hermes-agent" in runner.unavailable_hint()
-    monkeypatch.delenv(runner.BACKEND_ENV, raising=False)
-    assert "claude-agent-sdk" in runner.unavailable_hint()
+def test_unavailable_hint_mentions_hermes():
+    hint = runner.unavailable_hint()
+    assert "hermes-agent" in hint and "NEWSLETTER_LLM_API_KEY" in hint
+    assert "claude-agent-sdk" not in hint and "OAuth" not in hint
 
 
 # --- 設定 ---
@@ -99,12 +82,12 @@ def test_config_error_none_with_key(hermes_env):
 def test_pick_auth_hermes_ok(hermes_env):
     auth = runner.pick_auth("kg")
     assert auth is not None
+    assert isinstance(auth, runner.Auth)
     assert auth.source == "hermes-config"
     assert auth.token == ""  # run() 會忽略它
 
 
 def test_pick_auth_hermes_missing_key(monkeypatch, capsys):
-    monkeypatch.setenv(runner.BACKEND_ENV, "hermes")
     monkeypatch.delenv("NEWSLETTER_LLM_API_KEY", raising=False)
     assert runner.pick_auth("kg") is None
     assert "NEWSLETTER_LLM_API_KEY" in capsys.readouterr().err
@@ -119,17 +102,45 @@ def test_toolsets_for():
     assert hb._toolsets_for([]) == ([], [])
 
 
-def test_toolsets_for_unmigrated():
+def test_toolsets_for_skill_and_webfetch_resolution():
+    # Skill 由 system_prompt 注入補足；WebFetch 由自訂 web_fetch 工具補足
+    assert hb._toolsets_for(["Skill"], system_prompt="規則") == ([], [])
+    ts, un = hb._toolsets_for(["WebFetch"], custom_tool_names=frozenset({"web_fetch"}))
+    assert ts == [hb.CUSTOM_TOOLSET] and un == []
+    ts, un = hb._toolsets_for(["WebSearch", "WebFetch"], custom_tool_names=frozenset({"web_fetch"}))
+    assert ts == ["web", hb.CUSTOM_TOOLSET] and un == []
+
+
+def test_toolsets_for_unresolved():
     toolsets, unresolved = hb._toolsets_for(["WebFetch", "Skill"])
     assert toolsets == []
-    assert set(unresolved) == {"WebFetch", "Skill"}
+    assert len(unresolved) == 2  # Skill 與 WebFetch 都缺補足機制
+    assert any("Skill" in u for u in unresolved)
+    assert any("WebFetch" in u for u in unresolved)
+
+
+def test_prepare_registers_custom_tools():
+    class FakeRegistry:
+        def __init__(self):
+            self.registered = []
+
+        def register(self, **kw):
+            self.registered.append(kw)
+
+    reg = FakeRegistry()
+    cts = [{"name": "echo", "description": "d", "parameters": {}, "handler": lambda a, **k: "ok"}]
+    toolsets, acc = hb._prepare(["Read"], cts, None, reg, None, "t")
+    assert hb.CUSTOM_TOOLSET in toolsets
+    assert reg.registered[0]["name"] == "echo"
+    assert reg.registered[0]["toolset"] == hb.CUSTOM_TOOLSET
+    assert isinstance(acc, hb._Accumulator)
 
 
 def test_resolve_model_maps_claude_names():
     cfg = {"model": "Qwen4-35B-A3B"}
     assert hb._resolve_model("claude-haiku-5-5", cfg) == "Qwen4-35B-A3B"
     assert hb._resolve_model(None, cfg) == "Qwen4-35B-A3B"
-    assert hb._resolve_model("Qwen4-35B-A3B", cfg) == "Qwen4-35B-A3B"  # 显式指定就直傳
+    assert hb._resolve_model("Qwen4-35B-A3B", cfg) == "Qwen4-35B-A3B"  # 明確指定就直傳
 
 
 def test_run_rejects_unmigrated_tools(hermes_env, monkeypatch):
@@ -229,7 +240,7 @@ def test_run_dispatches_to_hermes(hermes_env, monkeypatch):
 def test_auth_check_hermes_ok(hermes_env, monkeypatch, capsys):
     monkeypatch.setattr(hb, "probe", lambda: {"ok": True, "kind": "ok",
                                               "message": "驗證通過", "api_key_source": None})
-    assert runner.auth_check(False) == 0
+    assert runner.auth_check() == 0
     out = json.loads(capsys.readouterr().out)
     assert out["ok"] is True and out["source"] == "hermes-config"
 
@@ -237,7 +248,7 @@ def test_auth_check_hermes_ok(hermes_env, monkeypatch, capsys):
 def test_auth_check_hermes_auth_failure(hermes_env, monkeypatch):
     monkeypatch.setattr(hb, "probe", lambda: {"ok": False, "kind": "auth",
                                               "message": "401", "api_key_source": None})
-    assert runner.auth_check(False) == runner.EXIT_AUTH
+    assert runner.auth_check() == runner.EXIT_AUTH
 
 
 def test_probe_shape(hermes_env, monkeypatch):

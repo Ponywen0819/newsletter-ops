@@ -6,10 +6,10 @@ from unittest import mock
 
 import pytest
 
-from newsletter_llm import runner
-from newsletter_shared import auth_store, metrics
+from newsletter_llm import hermes_backend, runner
+from newsletter_shared import metrics
 from newsletter_writer import kg, stories, write
-from newsletter_writer.write import CHECK_TOOL, TOOLS, check_format, coverage, main, permissions, report_check, verify
+from newsletter_writer.write import TOOLS, check_format, coverage, main, report_check, report_check_tool, verify
 
 GOOD = "> **今日頭條：** x\n<!-- subject: s -->\n"
 SECRET = "sk-ant-oat01-" + "Qw7" * 12
@@ -45,28 +45,29 @@ def test_no_network_tools():
     assert not {"WebSearch", "WebFetch", "Bash"} & set(TOOLS)  # 上網是 collect 的事；原文不受信任，不給 Bash
 
 
-def test_permissions_follow_symlinks(tmp_path):
-    """容器的樣子：data、reports、state 是連到 volume 的 symlink。"""
-    root, vol = tmp_path / "app", tmp_path / "vol"
-    for sub in ("data/curated", "reports", "state"):
-        (vol / sub).mkdir(parents=True)
-    root.mkdir()
-    for sub in ("data", "reports", "state"):
-        try:
-            (root / sub).symlink_to(vol / sub, target_is_directory=True)
-        except OSError as exc:  # Windows 要開發人員模式或管理員權限才能建 symlink
-            pytest.skip(f"無法建立 symlink：{exc}")
-    allow, deny = permissions(root)
-    real = vol.resolve()
-    assert f"Edit(/{real}/reports/**)" in allow and f"Read(/{real}/data/curated/**)" in allow
-    assert "Edit(./reports/**)" in allow and f"Read(/{real}/state/**)" in deny and "Read(./state/**)" in deny
-    assert not {"Read", "Write", "Edit", "Bash"} & set(allow)  # 不帶範圍的規則會放行 cwd 外
-
-
-def test_permissions_plain(tmp_path):
+def test_report_check_tool(tmp_path):
+    """自訂工具：handler 收 args dict、回字串；報告合格回 ok，缺檔或格式錯回原因。"""
+    tool = report_check_tool(tmp_path, "2026-01-01")
+    assert tool["name"] == "report_check"
+    assert "2026-01-01.md" in tool["description"]
+    assert tool["parameters"] == {"type": "object", "properties": {}}
+    handler = tool["handler"]
+    assert "找不到" in handler({})  # 報告還沒產出
     (tmp_path / "reports").mkdir()
-    assert permissions(tmp_path)[0] == ["Skill", CHECK_TOOL, "Edit(./reports/**)", "Read(./reports/**)",
-                                        "Read(./data/curated/**)", "Read(./data/kg/**)", "Read(./data/stories/**)"]
+    (tmp_path / "reports" / "2026-01-01.md").write_text("# 沒有 subject 也沒有今日頭條\n", encoding="utf-8")
+    assert "格式不符" in handler({})  # 有檔案但格式不對
+    (tmp_path / "reports" / "2026-01-01.md").write_text(GOOD, encoding="utf-8")
+    assert handler({}) == "ok"  # 合格
+
+
+def test_load_skill_prompt(tmp_path, monkeypatch):
+    """規則檔讀進來經系統提示注入（取代原本的 Skill 工具）；檔案不見時 SystemExit 給清楚訊息。"""
+    assert write.PROMPT_PATH.name == "news-digest.md"
+    assert write.load_skill_prompt().strip()  # 隨包附帶的規則檔非空
+    monkeypatch.setattr(write, "PROMPT_PATH", tmp_path / "no-such-rules.md")
+    with pytest.raises(SystemExit) as exc:
+        write.load_skill_prompt()
+    assert "news-digest" in str(exc.value)
 
 
 @pytest.fixture
@@ -75,10 +76,11 @@ def setup(tmp_path, monkeypatch):
     (tmp_path / "data" / "curated").mkdir(parents=True)
     (tmp_path / "reports").mkdir()
     (tmp_path / "data" / "curated" / f"{stamp}.json").write_text('{"items": [{"uid": "x"}]}', encoding="utf-8")
-    auth_store.save(SECRET, tmp_path / "oauth_token.json")
     for k in list(os.environ):
         monkeypatch.delenv(k)
-    monkeypatch.setenv(auth_store.TOKEN_FILE_ENV, str(tmp_path / "oauth_token.json"))
+    monkeypatch.setenv("NEWSLETTER_LLM_BACKEND", "hermes")
+    monkeypatch.setenv("NEWSLETTER_LLM_API_KEY", "test-…-key")  # hermes 沒有 OAuth，只驗證本地端設定
+    monkeypatch.setattr(runner, "ready", lambda: True)  # 測試環境沒裝 hermes-agent，隔離可用性檢查
     monkeypatch.setattr(write, "ROOT", tmp_path)
     monkeypatch.setattr(metrics, "record", lambda *a, **k: None)
     prepare = mock.Mock()
@@ -94,22 +96,27 @@ def run_main(setup, monkeypatch, capsys, written: str | None, date: str | None =
     if date is not None:
         (root / "data" / "curated" / f"{date}.json").write_text('{"items": [{"uid": "x"}]}', encoding="utf-8")
         stamp = date
-    result = runner.sdk.ResultMessage(subtype="success", duration_ms=1, duration_api_ms=1, is_error=False, num_turns=1,
-                                      session_id="s", total_cost_usd=0.1, result="ok",
-                                      usage={"input_tokens": 1, "output_tokens": 1})
+    result = hermes_backend.HermesResult(is_error=False, subtype="success", errors=[], result="ok",
+                                         session_id="s", num_turns=1, total_cost_usd=0.1,
+                                         usage={"input_tokens": 1, "output_tokens": 1})
 
-    def fake_run(prompt, *, tools, max_turns, token, tag, **options):
-        assert tools == TOOLS and token == SECRET and set(options) == {"allowed_tools", "disallowed_tools", "mcp_servers"}
-        assert (options["allowed_tools"], options["disallowed_tools"]) == permissions(root)
+    def fake_run(prompt, *, tools, max_turns, token, tag, system_prompt=None, custom_tools=None,  # noqa: PLR0913
+                 **options):
+        assert tools == TOOLS == ["Read", "Write", "Edit"]  # 規則經系統提示注入，不用 Skill 工具
+        assert token == "" and tag == "writer"  # hermes 沒有 OAuth：token 是空字串，run() 會忽略
+        assert not {"allowed_tools", "disallowed_tools", "mcp_servers"} & set(options)  # 不走 SDK 權限與 MCP server
+        assert isinstance(system_prompt, str) and system_prompt.strip()  # news-digest 規則經系統提示注入
+        assert isinstance(custom_tools, list) and [ct["name"] for ct in custom_tools] == ["report_check"]
         assert f"今天（{stamp}）" in prompt
         if written is not None:
             (root / "reports" / f"{stamp}.md").write_text(written, encoding="utf-8")
         usage = runner.Usage()
-        usage.feed(result)
+        usage.runner_label = "hermes"
+        usage.result = result  # hermes 後端直接設 result（不走 feed() 的 SDK 型別檢查）
         return usage, None, 1.0
     monkeypatch.setattr(runner, "run", fake_run)
     code = main([] if date is None else ["--date", date])
-    prepare.assert_called_once_with(stamp, SECRET)  # 寫報告前先產生 KG 背景
+    prepare.assert_called_once_with(stamp, "")  # 寫報告前先產生 KG 背景（hermes 沒有 token 概念）
     stories.prepare.assert_called_once_with(stamp, root)  # 再串成專題素材
     cap = capsys.readouterr()
     return code, cap.out, cap.err
@@ -141,11 +148,25 @@ def test_main_no_report(setup, monkeypatch, capsys):
     assert (code, out) == (3, "") and "沒有產出" in err
 
 
-def test_main_no_token(tmp_path, monkeypatch):
-    """沒有 token：環境問題，不呼叫 SDK。"""
+def test_main_not_ready(monkeypatch, capsys):
+    """後端不可用：印提示後 exit 2，不揀認證也不呼叫 agent。"""
+    monkeypatch.setattr(runner, "ready", lambda: False)
+    monkeypatch.setattr(runner, "unavailable_hint", lambda: "hermes-agent 未安裝")
+
+    def boom(*a, **k):
+        raise AssertionError("不該呼叫")
+    monkeypatch.setattr(runner, "pick_auth", boom)
+    monkeypatch.setattr(runner, "run", boom)
+    assert main([]) == 2
+    assert "hermes-agent 未安裝" in capsys.readouterr().err
+
+
+def test_main_no_auth(monkeypatch):
+    """hermes 設定不全（缺 API key）：pick_auth 回 None，環境問題，不呼叫 agent。"""
     for k in list(os.environ):
         monkeypatch.delenv(k)
-    monkeypatch.setenv(auth_store.TOKEN_FILE_ENV, str(tmp_path / "none.json"))
+    monkeypatch.setenv("NEWSLETTER_LLM_BACKEND", "hermes")
+    monkeypatch.setattr(runner, "ready", lambda: True)
 
     def boom(*a, **k):
         raise AssertionError("不該呼叫")

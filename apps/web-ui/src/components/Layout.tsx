@@ -2,12 +2,10 @@ import { AppShell, Banner } from '@ponywen0819/ui-kit'
 import { useSyncExternalStore } from 'react'
 import { NavLink, Outlet, useLocation } from 'react-router-dom'
 import type { Status } from '../connectivity'
-import { useAuthHealth } from '../authHealth'
 import { useConnectivity } from '../hooks'
 import { useSession } from '../session'
 import { lastSync, type SyncRecord } from '../sync'
 import { clearNotice, getNotice, subscribeQueue } from '../feedbackQueue'
-import type { AuthHealth } from '../types'
 
 const BANNER: Record<Exclude<Status, 'ok'>, string> = {
   offline: '離線中',
@@ -26,42 +24,6 @@ function copyNote(rec: SyncRecord | null): string {
   return `，顯示的是 ${when} 同步的副本（共 ${rec.count} 份${missed}）`
 }
 
-/** 認證橫幅的文字；null ＝ 不用提醒。 */
-function authMessage(h: AuthHealth): string | null {
-  switch (h.state) {
-    case 'missing':
-      return '尚未授權 Claude，晨報無法產生'
-    case 'expiring':
-      return 'Claude 的 token 快到期了（依一年效期推算）'
-    case 'invalid':
-      return h.kind === 'api_key'
-        ? 'SDK 正在使用 API key，不是 OAuth 訂閱額度'
-        : 'Claude 授權已失效，下次晨報會失敗'
-    case 'unknown':
-      if (h.kind === 'unchecked') return null
-      if (h.kind === 'stale') return '超過一天沒有驗證 Claude 授權，worker 可能停了'
-      return h.kind === 'quota' ? '訂閱額度用完，晨報可能失敗' : '暫時無法確認 Claude 授權狀態，稍後會再檢查'
-    default:
-      return null
-  }
-}
-
-/** 授權有問題才出現；本機給 /auth 連結，遠端只說要回主機處理。 */
-function AuthBar({ local }: { local: boolean }) {
-  const { health } = useAuthHealth()
-  const onAuthPage = useLocation().pathname === '/auth'
-  const message = health && authMessage(health)
-  if (!health || !message) return null
-  const fixable = health.state === 'missing' || health.state === 'expiring' || health.state === 'invalid'
-  const warn = health.state === 'unknown' || health.state === 'expiring'
-  return (
-    <Banner tone={warn ? 'warn' : 'bad'} className={`auth-bar ${warn ? 'auth-bar-warn' : 'auth-bar-bad'}`}>
-      {message}
-      {fixable && (local ? !onAuthPage && <NavLink to="/auth">前往授權</NavLink> : '，請在主機上重新授權')}
-    </Banner>
-  )
-}
-
 /** reader：兩欄（頁面自己用 ReaderShell）；single：單欄卡片。由路由指定，載入中與出錯時外框不變。 */
 export function Layout({ variant }: { variant: 'reader' | 'single' }) {
   const session = useSession()
@@ -77,9 +39,7 @@ export function Layout({ variant }: { variant: 'reader' | 'single' }) {
             今日晨報
           </NavLink>
           <NavLink to="/reports">歷史晨報</NavLink>
-          {/* /auth 能寫入憑證，後端只服務本機；經 Tunnel 進來的看不到這個連結 */}
-          {session?.local && <NavLink to="/auth">Claude 授權</NavLink>}
-          {/* /ops 能觸發執行，同 /auth 只服務本機 */}
+          {/* /ops 能觸發執行，只服務本機；經 Tunnel 進來的看不到這個連結 */}
           {session?.local && <NavLink to="/ops">維運</NavLink>}
         </>
       }
@@ -103,7 +63,6 @@ export function Layout({ variant }: { variant: 'reader' | 'single' }) {
               </button>
             )}
           </Banner>
-          <AuthBar local={!!session?.local} />
         </>
       }
       layout={variant}

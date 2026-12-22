@@ -1,22 +1,22 @@
-"""HTTP 層：路由、提供 apps/web-ui/dist。讀寫都交給 Site 底下的 reports 與 auth。
+"""HTTP 層：路由、提供 apps/web-ui/dist。讀寫都交給 Site 底下的各模組。
 
-不做身分驗證：誰能連進來、誰能開 /auth 由前面的入口閘門決定（約定見 deploy/README.md「入口閘門的約定」）；這個服務只能放在它後面或本機。"""
+不做身分驗證：誰能連進來由前面的入口閘門決定（約定見 deploy/README.md「入口閘門的約定」）；這個服務只能放在它後面或本機。"""
 from __future__ import annotations
 
 import hashlib
 import json
 import re
 import traceback
+from datetime import datetime, timedelta, timezone
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Callable, Mapping
 from urllib.parse import parse_qs, unquote, urlsplit
 
-from newsletter_shared import ROOT
+from newsletter_shared import ROOT, auth_health
 
 from .asks import MAX_ASK_BODY, Asks
-from .auth import Auth
 from .errors import ApiError, NotFound
 from .kg import DEFAULT_DAYS as DEFAULT_KG_DAYS
 from .kg import Graph
@@ -27,7 +27,7 @@ DEFAULT_HOST = "127.0.0.1"
 DEFAULT_PORT = 8787
 MAX_BODY = 4096
 # 與 apps/web-ui/src/App.tsx 的路由同步
-SPA_ROUTES = re.compile(r"/|/reports|/reports/\d{4}-\d{2}-\d{2}|/feedback/[0-9a-f]{16}(?:,[0-9a-f]{16})*|/stats|/auth"
+SPA_ROUTES = re.compile(r"/|/reports|/reports/\d{4}-\d{2}-\d{2}|/feedback/[0-9a-f]{16}(?:,[0-9a-f]{16})*|/stats"
                         r"|/ops|/ops/metrics|/ops/config"
                         r"|/kg|/kg/item/[0-9a-f]{16}(?:,[0-9a-f]{16})*|/kg/entity/[^/]+")
 # 離線副本同步的對象：回 ETag，If-None-Match 相符回 304（前端自己帶，所以照舊 no-store）
@@ -54,19 +54,35 @@ STATIC_TYPES = {  # 副檔名白名單
 }
 IMMUTABLE = "public, max-age=31536000, immutable"
 CSP = "default-src 'self'; img-src 'self' data:; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
+STALE_AFTER = timedelta(hours=26)  # worker 每天探測一次 LLM 端點；超過這麼久沒更新＝worker 可能停了，不能再說「正常」
 
 
 class Site:
     """Handler 用到的全部狀態。root 可換掉，測試用暫存目錄。"""
 
     def __init__(self, root: Path = ROOT, today: Callable[[], str] | None = None,
-                 checker: Callable[[str], dict] | None = None, worker_url: str | None = None):
+                 worker_url: str | None = None):
         self.reports = Reports(root, today)
         self.kg = Graph(root, self.reports.today, self.reports.uid_dates, self.reports.flags)
-        self.auth = Auth(root, checker)
         self.ops = Ops(root, self.reports.today, worker_url)
         self.asks = Asks(root, worker_url)
         self.dist = root / "apps" / "web-ui" / "dist"
+        self.health_path = auth_health.health_path(root)
+
+    def llm_health(self) -> dict:
+        """LLM 端點健康（後端中立）：worker 每天探測一次、結果寫在 state/auth_health.json；
+        這裡唯讀轉出粗略狀態給前端，不含探測細節與任何憑證。"""
+        last = auth_health.read(self.health_path)
+        if last is None:
+            return {"state": "unknown", "kind": "unchecked", "checked_at": None}
+        checked_at = last["at"].isoformat(timespec="seconds")
+        if datetime.now(timezone.utc) - last["at"] > STALE_AFTER:
+            return {"state": "unknown", "kind": "stale", "checked_at": checked_at}
+        if last["ok"]:
+            state = "ok"
+        else:
+            state = "invalid" if last["kind"] == "auth" else "unknown"
+        return {"state": state, "kind": last["kind"], "checked_at": checked_at}
 
     def index_html(self) -> bytes | None:
         try:
@@ -102,19 +118,12 @@ def _record_uid(data: object, field: str, save: Callable[[str, str], dict]) -> d
     return {"uid": row["uid"], field: row[field]}
 
 
-def _post_token(site: Site, data: object) -> dict:
-    if not (isinstance(data, dict) and isinstance(data.get("token"), str)):
-        raise ApiError(HTTPStatus.BAD_REQUEST, "需要字串欄位 token")
-    return site.auth.submit_token(data["token"])
-
-
 GET_ROUTES: dict[str, Callable[[Site, Query], dict]] = {
-    "/api/session": lambda _site, _q: {"local": True},  # 閘門在對外那一側改回 false（不顯示 /auth）
+    "/api/session": lambda _site, _q: {"local": True},  # 閘門在對外那一側改回 false（前端據此隱藏只限本機的連結）
     "/api/heartbeat": lambda _site, _q: {"ok": True},
     "/api/today": lambda site, _q: site.reports.today_payload(),
     "/api/reports": lambda site, _q: site.reports.list_payload(),
-    "/api/auth-health": lambda site, _q: site.auth.health(),
-    "/api/auth": lambda site, _q: site.auth.status(),
+    "/api/auth-health": lambda site, _q: site.llm_health(),  # LLM 端點健康：所有人都讀得到
     "/api/feedback-stats": lambda site, _q: site.reports.feedback_stats(),
     "/api/asks": lambda site, q: site.asks.history(_param(q, "date")),
     # 維運（只限本機，由閘門擋）
@@ -139,9 +148,6 @@ GET_REGEX_ROUTES: list[tuple[re.Pattern[str], Callable[[Site, re.Match[str], Que
 POST_HANDLERS: dict[str, Callable[[Site, object], dict]] = {
     "/api/feedback": lambda site, data: _record_uid(data, "mark", site.reports.record),
     "/api/kg-flag": lambda site, data: _record_uid(data, "flag", site.reports.record_flag),
-    "/api/auth/token": _post_token,
-    "/api/auth/test": lambda site, _data: site.auth.test_token(),
-    "/api/auth/revoke": lambda site, _data: site.auth.revoke_token(),
     "/api/ops/request": lambda site, data: site.ops.request(data),
     "/api/ops/schedule": lambda site, data: site.ops.schedule(data),
 }

@@ -42,7 +42,7 @@ registerRoute(
 // 順序很重要：precache 的路由排在導覽路由前面的話，`/` 會永遠吃快取，Access 逾時的使用者出不去
 addRoute()
 
-// 只快取 today／reports，網路優先、只存 200。session、auth、feedback、heartbeat 絕不能進快取。
+// 只快取 today／reports，網路優先、只存 200。session、端點健康、feedback、heartbeat 絕不能進快取。
 registerRoute(
   ({ sameOrigin, url }) => sameOrigin && /^\/api\/(today|reports(\/\d{4}-\d{2}-\d{2})?)$/.test(url.pathname),
   new NetworkFirst({

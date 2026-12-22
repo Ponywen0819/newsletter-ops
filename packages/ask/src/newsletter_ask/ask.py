@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""晨報追問：讀入追問 JSON（stdin），以 Claude Agent SDK 查閱晨報材料與網路回答，逐行輸出事件 JSON 到 stdout。
+"""晨報追問：讀入追問 JSON（stdin），以 Hermes 後端（本地模型）查閱晨報材料與網路回答，逐行輸出事件 JSON 到 stdout。
 
 用法：uv run --project packages/ask newsletter-ask < request.json
       python -m newsletter_ask < request.json
@@ -23,8 +23,7 @@ from pathlib import Path
 from newsletter_llm import runner
 from newsletter_shared import ROOT, asks, report_data, tz
 
-TOOLS = ["WebSearch", "WebFetch", "Read"]
-READ_DIRS = ("reports", "data/curated", "data/stories", "data/kg")
+TOOLS = ["WebSearch", "WebFetch", "Read"]  # claude 詞彙；hermes 映射：WebSearch→web、WebFetch→自訂 web_fetch、Read→file
 ITEM_FIELDS = ("title", "source", "url", "published", "summary", "fulltext")
 DEFAULT_DAILY_LIMIT = 30
 DEFAULT_MAX_TURNS = 12
@@ -189,39 +188,77 @@ def build_prompt(req: dict, items: list[dict]) -> str:
     return "\n\n".join(sections)
 
 
-def _permissions(root: Path) -> tuple[list[str], list[str]]:
-    allow = ["WebSearch", "WebFetch", *(rule for rel in READ_DIRS for rule in runner.scoped("Read", rel, root))]
-    deny = [*runner.scoped("Read", "state", root), "Read(./.env)"]
-    return allow, deny
+def _web_fetch_tool() -> dict:
+    """自訂 web_fetch 工具（取代 claude 的 WebFetch）：抓公網 http/https 網址、去標籤回純文字。
+
+    ddgs 只能搜尋、抓不到內文，所以追問要讀網頁原文時用這支。安全：只接受 http/https，
+    拒絕 localhost/私有/保留網址（避免被問出來的問題拿去打內部服務）。"""
+    def handler(args: dict, **kw) -> str:
+        import html
+        import ipaddress
+        import re as _re
+        import urllib.request
+        from urllib.parse import urlparse
+        url = str(args.get("url", "")).strip()
+        if not url.startswith(("http://", "https://")):
+            return "web_fetch 只接受 http/https 網址"
+        host = urlparse(url).hostname or ""
+        try:
+            ip = ipaddress.ip_address(host)
+            if ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_reserved or ip.is_multicast:
+                return "web_fetch 不允許存取內部或保留網址"
+        except ValueError:
+            if host == "localhost" or host.endswith(".local"):
+                return "web_fetch 不允許存取內部或保留網址"
+        req = urllib.request.Request(url, headers={"User-Agent": "newsletter-ask/1.0"})
+        try:
+            with urllib.request.urlopen(req, timeout=15) as r:
+                raw = r.read(2_000_000).decode("utf-8", "replace")
+        except Exception as exc:  # 把任何抓取失敗轉成字串給模型
+            return f"web_fetch 失敗：{exc}"
+        text = _re.sub(r"<(script|style)[^>]*>.*?</\1>", " ", raw, flags=_re.S | _re.I)
+        text = _re.sub(r"<[^>]+>", " ", text)
+        text = html.unescape(_re.sub(r"\s+", " ", text)).strip()
+        return text[:8000] or "（無法解析出內文）"
+    return {"name": "web_fetch",
+            "description": "讀取指定網址的網頁內容並回傳純文字。只接受公網 http/https 網址。",
+            "parameters": {"type": "object",
+                           "properties": {"url": {"type": "string", "description": "要讀取的網址"}},
+                           "required": ["url"]},
+            "handler": handler}
 
 
-def _forward_message(msg: object, emit: Emit, root: Path) -> None:
-    if not isinstance(msg, runner.sdk.AssistantMessage) or not isinstance(msg.content, list):
-        return
-    for block in msg.content:
-        if isinstance(block, runner.sdk.TextBlock) and block.text:
-            emit({"type": "text", "text": block.text})
-        elif isinstance(block, runner.sdk.ToolUseBlock) and (ev := tool_event(block.name, block.input, root)) is not None:
-            emit(ev)
+def _hermes_on_message(emit: Emit, root: Path):
+    """hermes 正規化事件 → 前端事件：text 直接串出；tool_start 經 tool_event 變成進度訊息。
+
+    hermes 後端把模型事件包成 {"type":"text"|"tool_start"|"result"} 經 on_message 送出；
+    "result" 忽略（最終答案由 usage.result 讀取）。"""
+    def handler(ev: dict) -> None:
+        kind = ev.get("type")
+        if kind == "text" and ev.get("text"):
+            emit({"type": "text", "text": ev["text"]})
+        elif kind == "tool_start" and (status := tool_event(ev.get("tool", ""), ev.get("input") or {}, root)) is not None:
+            emit(status)
+    return handler
 
 
 def _run_agent(prompt: str, emit: Emit, root: Path, cfg: dict) -> AgentResult:
-    if runner.sdk is None:
-        return AgentResult(None, error=("failed", "缺 claude-agent-sdk"))
+    if not runner.ready():
+        return AgentResult(None, error=("failed", runner.unavailable_hint()))
     auth = runner.pick_auth("ask")
     if auth is None:
-        return AgentResult(None, error=("auth", "沒有 Claude 授權，請到 /auth 貼上 token"))
+        return AgentResult(None, error=("auth", "LLM 端點設定不完整，請檢查 NEWSLETTER_LLM_API_KEY 與端點設定"))
 
-    allow, deny = _permissions(root)
-    options: dict = {"cwd": root, "allowed_tools": allow, "disallowed_tools": deny}
+    options: dict = {}
     model = cfg.get("model")
     if isinstance(model, str) and model.strip():
         options["model"] = model.strip()
 
     max_turns = int(cfg.get("max_turns", DEFAULT_MAX_TURNS))
-    usage, sdk_error, wall = runner.run(prompt, tools=TOOLS, max_turns=max_turns, token=auth.token, tag="ask",
-                                        on_message=lambda msg: _forward_message(msg, emit, root), **options)
-    fail = runner.failure(usage, sdk_error)
+    usage, run_error, wall = runner.run(prompt, tools=TOOLS, max_turns=max_turns, token=auth.token, tag="ask",
+                                        on_message=_hermes_on_message(emit, root),
+                                        custom_tools=[_web_fetch_tool()], **options)
+    fail = runner.failure(usage, run_error)
     result = usage.result
     if result is not None:
         runner.log_usage(usage, wall, fail[1] if fail else "ok", "ask", "ask")
