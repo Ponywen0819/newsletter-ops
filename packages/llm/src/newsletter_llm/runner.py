@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""用 OAuth（訂閱額度）跑 Claude Agent SDK 的共用執行器：認證、執行、失敗分類、用量紀錄。collect 的 search 與 writer 共用。
+"""共用 LLM 執行器（雙後端）：Claude Agent SDK（OAuth 訂閱額度）或 Hermes Agent＋本地模型。collect 的 search、writer、kg、ask 共用。
 
 用法：uv run --project packages/llm newsletter-llm --auth-check [--token-from-env]
 
@@ -8,6 +8,9 @@ exit code：0 成功／1 失敗／2 環境問題（沒 SDK、沒 token）／5 �
 
 只用 OAuth，不支援 API key：環境裡優先序高於 OAuth 的來源會先被移除，否則 CLI 會悄悄用 key 計費。
 --auth-check 的 api_key_source 不是 none 就算失敗，因為呼叫成功本身分不出走的是哪種認證。
+
+後端選擇：NEWSLETTER_LLM_BACKEND=claude（預設）或 hermes（本地模型，見 hermes_backend.py 與 spikes/）。
+遷移期間雙軌並存；hermes 後端沒有 OAuth 概念，pick_auth 只驗證本地端設定。
 """
 from __future__ import annotations
 
@@ -23,12 +26,39 @@ from pathlib import Path
 
 from newsletter_shared import ROOT, auth_store, metrics
 
+from newsletter_llm import hermes_backend
+
 try:
     import claude_agent_sdk as sdk
 except ImportError:
     sdk = None
 
+BACKEND_ENV = "NEWSLETTER_LLM_BACKEND"
+DEFAULT_BACKEND = "claude"  # 遷移期間預設走 claude；hermes＝本地模型（spike 001/002 驗證）
+
+
+def backend() -> str:
+    """目前後端：claude 或 hermes。"""
+    return (os.environ.get(BACKEND_ENV, "").strip().lower() or DEFAULT_BACKEND)
+
+
+def ready() -> bool:
+    """後端可用？呼叫端用它取代 `runner.sdk is None` 的中性檢查。"""
+    if backend() == "hermes":
+        return hermes_backend.available()
+    return sdk is not None
+
+
+def unavailable_hint() -> str:
+    """後端不可用時給人的提示。"""
+    if backend() == "hermes":
+        return hermes_backend.INSTALL_HINT
+    return "缺 claude-agent-sdk：請先 uv sync 安裝專案依賴"
+
+
 EXIT_AUTH, EXIT_QUOTA = 5, 6  # 授權失敗／額度用完：和一般的失敗（1）分開，讓排程知道該做什麼
+# 快速模型別名。claude 後端直接用；hermes 後端把 claude 系模型名映射到本地模型
+# （hermes_backend._resolve_model），呼叫端不用改。
 FAST_MODEL = "claude-haiku-5-5"
 CHECK_PROMPT = "Reply with the single word: ok"
 
@@ -52,6 +82,7 @@ class Usage:
         self.error: str | None = None       # AssistantMessage.error：authentication_failed / rate_limit ...
         self.error_text: str = ""           # 帶著 error 的那則訊息的文字（CLI 產生的說明）
         self.api_key_source: str | None = None  # init 訊息的 apiKeySource：none＝沒用 API key，否則是來源（如 ANTHROPIC_API_KEY）
+        self.runner_label = "sdk"  # metrics 的路由欄位；hermes 後端設 "hermes"
         self._pending: dict[str, tuple[str, float]] = {}
         self._seen: set[str] = set()
 
@@ -99,7 +130,7 @@ class Usage:
         u = r.usage or {}
         tool_seconds = round(sum(t["seconds"] for t in self.tools.values()), 1)
         return {
-            "runner": "sdk",
+            "runner": self.runner_label,
             "session": r.session_id,
             "seconds": round(wall, 1),
             "tool_seconds": tool_seconds,
@@ -132,7 +163,10 @@ def agent_env(token: str) -> dict[str, str]:
 
 
 def pick_auth(tag: str) -> auth_store.Auth | None:
-    """選出這次的認證並整理環境；回傳 None 表示沒有可用的 OAuth token（呼叫端要結束，不退回別的方式）。"""
+    """選出這次的認證並整理環境；回傳 None 表示沒有可用的 OAuth token（呼叫端要結束，不退回別的方式）。
+    hermes 後端沒有 OAuth 概念：只驗證本地端設定（hermes_backend.pick_auth）。"""
+    if backend() == "hermes":
+        return hermes_backend.pick_auth(tag)
     auth = auth_store.resolve(auth_store.token_path())
     if auth is None:
         print(f"[{tag}] 沒有可用的 OAuth token。請在自己的電腦跑 `claude setup-token`，把 token 貼到 newsletter-web 的 /auth 頁面"
@@ -181,6 +215,12 @@ def auth_check(from_env: bool) -> int:
     """--auth-check：stdout 一行 JSON。from_env＝只看環境變數（驗證尚未儲存的候選 token）。"""
     def emit(result: dict) -> None:
         print(json.dumps(result, ensure_ascii=False))
+
+    if backend() == "hermes":
+        # 本地端沒有 OAuth token 概念：probe 的是端點可達＋金鑰正確
+        result = hermes_backend.probe()
+        emit({**result, "source": "hermes-config"})
+        return 0 if result["ok"] else {"auth": EXIT_AUTH, "quota": EXIT_QUOTA}.get(result["kind"], 1)
 
     if from_env:
         token = os.environ.get(auth_store.TOKEN_ENV, "").strip()
@@ -232,6 +272,9 @@ def run(prompt: str, *, tools: list[str], max_turns: int, token: str, tag: str, 
     """跑一次 agent，回傳 (usage, SDK 例外, 耗時秒數)。只開 tools 裡的工具，其餘的 agent 看不到也用不了。
     options 疊在預設上（例如帶範圍的 allowed_tools、disallowed_tools、mcp_servers）。
     dontAsk 下沒被 allow 的直接拒絕，但 cwd 內的讀取預設就放行，要擋得寫 disallowed_tools。"""
+    if backend() == "hermes":
+        return hermes_backend.run(prompt, tools=tools, max_turns=max_turns,
+                                  token=token, tag=tag, on_message=on_message, **options)
     options = sdk.ClaudeAgentOptions(**{
         "cwd": ROOT,
         # 用 Skill 才載入專案設定（.claude/skills），且不吃使用者層級的同名 skill；其他情況什麼設定都不載入
@@ -308,13 +351,14 @@ def ask_json(prompt: str, *, token: str, stage: str, tag: str,  # noqa: PLR0913
 
 
 def main(argv: list[str] | None = None) -> int:
-    ap = argparse.ArgumentParser(description="Claude Agent SDK 共用執行器")
-    ap.add_argument("--auth-check", action="store_true", help="只驗證 OAuth token（最小的一次呼叫）")
+    ap = argparse.ArgumentParser(description="共用 LLM 執行器（claude／hermes 後端）")
+    ap.add_argument("--auth-check", action="store_true",
+                    help="只驗證認證（最小的一次呼叫）：claude 後端驗 OAuth token，hermes 後端驗本地端點＋金鑰")
     ap.add_argument("--token-from-env", action="store_true",
                     help=f"搭配 --auth-check：只用環境變數 {auth_store.TOKEN_ENV}（驗證尚未儲存的 token）")
     args = ap.parse_args(argv)
-    if sdk is None:
-        print("缺 claude-agent-sdk：請用 `uv run --project packages/llm newsletter-llm` 執行（或先 `uv sync`）", file=sys.stderr)
+    if not ready():
+        print(unavailable_hint(), file=sys.stderr)
         return 2
     if args.auth_check:
         return auth_check(args.token_from_env)

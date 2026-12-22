@@ -1,0 +1,266 @@
+#!/usr/bin/env python3
+"""Hermes 後端的單元測試：不需要真裝 hermes-agent（延遲 import＋monkeypatch seam）。
+
+跑法（repo 根）：uv run --project packages/llm pytest packages/llm/tests -q
+"""
+from __future__ import annotations
+
+import json
+import sys
+from pathlib import Path
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+
+from newsletter_llm import hermes_backend as hb
+from newsletter_llm import runner
+
+
+@pytest.fixture
+def hermes_env(monkeypatch):
+    monkeypatch.setenv(runner.BACKEND_ENV, "hermes")
+    monkeypatch.setenv("NEWSLETTER_LLM_API_KEY", "test-…-key")
+    monkeypatch.setenv("NEWSLETTER_LLM_BASE_URL", "http://example.invalid/v1")
+    monkeypatch.setenv("NEWSLETTER_LLM_MODEL", "Qwen4-35B-A3B")
+
+
+@pytest.fixture
+def no_hermes(monkeypatch):
+    """讓 _load 抛 ImportError（模擬沒裝 hermes-agent 的環境）。"""
+    def _boom():
+        raise ImportError(hb.INSTALL_HINT)
+    monkeypatch.setattr(hb, "_load", _boom)
+
+
+# --- 後端選擇 ---
+
+def test_backend_default_is_claude(monkeypatch):
+    monkeypatch.delenv(runner.BACKEND_ENV, raising=False)
+    assert runner.backend() == "claude"
+
+
+def test_backend_env(monkeypatch):
+    monkeypatch.setenv(runner.BACKEND_ENV, " hermes ")
+    assert runner.backend() == "hermes"
+
+
+def test_ready_hermes_without_hermes(hermes_env, no_hermes):
+    assert runner.ready() is False
+
+
+def test_ready_hermes_with_hermes(hermes_env, monkeypatch):
+    monkeypatch.setattr(hb, "_load", lambda: (object(), object()))
+    assert runner.ready() is True
+
+
+def test_ready_claude_uses_sdk(monkeypatch):
+    monkeypatch.delenv(runner.BACKEND_ENV, raising=False)
+    assert runner.ready() is (runner.sdk is not None)
+
+
+def test_unavailable_hint_mentions_backend(monkeypatch):
+    monkeypatch.setenv(runner.BACKEND_ENV, "hermes")
+    assert "hermes-agent" in runner.unavailable_hint()
+    monkeypatch.delenv(runner.BACKEND_ENV, raising=False)
+    assert "claude-agent-sdk" in runner.unavailable_hint()
+
+
+# --- 設定 ---
+
+def test_config_defaults(monkeypatch):
+    for name in ("NEWSLETTER_LLM_BASE_URL", "NEWSLETTER_LLM_MODEL", "NEWSLETTER_LLM_API_KEY"):
+        monkeypatch.delenv(name, raising=False)
+    cfg = hb.config()
+    assert cfg["base_url"] == hb.DEFAULT_BASE_URL
+    assert cfg["model"] == hb.DEFAULT_MODEL
+    assert cfg["api_key"] == ""
+
+
+def test_config_env_override(hermes_env):
+    cfg = hb.config()
+    assert cfg["base_url"] == "http://example.invalid/v1"
+    assert cfg["model"] == "Qwen4-35B-A3B"
+    assert cfg["api_key"] == "test-…-key"
+
+
+def test_config_error_missing_key(monkeypatch):
+    monkeypatch.delenv("NEWSLETTER_LLM_API_KEY", raising=False)
+    err = hb.config_error()
+    assert err and "NEWSLETTER_LLM_API_KEY" in err
+
+
+def test_config_error_none_with_key(hermes_env):
+    assert hb.config_error() is None
+
+
+# --- pick_auth ---
+
+def test_pick_auth_hermes_ok(hermes_env):
+    auth = runner.pick_auth("kg")
+    assert auth is not None
+    assert auth.source == "hermes-config"
+    assert auth.token == ""  # run() 會忽略它
+
+
+def test_pick_auth_hermes_missing_key(monkeypatch, capsys):
+    monkeypatch.setenv(runner.BACKEND_ENV, "hermes")
+    monkeypatch.delenv("NEWSLETTER_LLM_API_KEY", raising=False)
+    assert runner.pick_auth("kg") is None
+    assert "NEWSLETTER_LLM_API_KEY" in capsys.readouterr().err
+
+
+# --- 工具映射與模型映射 ---
+
+def test_toolsets_for():
+    assert hb._toolsets_for(["WebSearch"]) == (["web"], [])
+    assert hb._toolsets_for(["Read", "Write", "Edit"]) == (["file"], [])
+    assert hb._toolsets_for(["Read", "WebSearch"]) == (["file", "web"], [])
+    assert hb._toolsets_for([]) == ([], [])
+
+
+def test_toolsets_for_unmigrated():
+    toolsets, unresolved = hb._toolsets_for(["WebFetch", "Skill"])
+    assert toolsets == []
+    assert set(unresolved) == {"WebFetch", "Skill"}
+
+
+def test_resolve_model_maps_claude_names():
+    cfg = {"model": "Qwen4-35B-A3B"}
+    assert hb._resolve_model("claude-haiku-5-5", cfg) == "Qwen4-35B-A3B"
+    assert hb._resolve_model(None, cfg) == "Qwen4-35B-A3B"
+    assert hb._resolve_model("Qwen4-35B-A3B", cfg) == "Qwen4-35B-A3B"  # 显式指定就直傳
+
+
+def test_run_rejects_unmigrated_tools(hermes_env, monkeypatch):
+    monkeypatch.setattr(hb, "_load", lambda: (None, None))
+    usage, error, _ = hb.run("p", tools=["WebFetch"], max_turns=1, token="", tag="t")
+    assert error and "WebFetch" in error and "尚未支援" in error
+    assert usage.result is None
+
+
+def test_run_requires_api_key(hermes_env, monkeypatch):
+    monkeypatch.setattr(hb, "_load", lambda: (None, None))
+    monkeypatch.delenv("NEWSLETTER_LLM_API_KEY", raising=False)
+    usage, error, _ = hb.run("p", tools=[], max_turns=1, token="", tag="t")
+    assert error and "NEWSLETTER_LLM_API_KEY" in error
+    assert usage.result is None
+
+
+# --- 失敗分類 ---
+
+def test_classify_failure():
+    assert hb.classify_failure("401: missing or wrong API key") == "auth"
+    assert hb.classify_failure("Unauthorized") == "auth"
+    assert hb.classify_failure("429: rate limit exceeded") == "quota"
+    assert hb.classify_failure("connection refused") == "other"
+    assert hb.classify_failure("") == "other"
+
+
+# --- 結果正規化 ---
+
+def _fake_res(**over):
+    res = {"failed": False, "final_response": "ok", "session_id": "s1", "api_calls": 2,
+           "prompt_tokens": 100, "cache_write_tokens": 10, "cache_read_tokens": 20,
+           "completion_tokens": 30, "estimated_cost_usd": 0.0}
+    res.update(over)
+    return res
+
+
+def test_normalize_success():
+    acc = hb._Accumulator()
+    acc.calls.append({"tool": "WebSearch", "input": {"query": "x"}})
+    u = hb._normalize(_fake_res(), "Qwen4-35B-A3B", acc)
+    assert u.runner_label == "hermes"
+    assert u.result.subtype == "success"
+    assert u.result.result == "ok"
+    assert u.result.session_id == "s1"
+    assert u.result.num_turns == 2
+    assert runner.failure(u, None) is None
+    rec = u.record(5.0)
+    assert rec["runner"] == "hermes"
+    assert rec["tokens"] == {"input": 100, "cache_write": 10, "cache_read": 20, "output": 30}
+    assert rec["api_turns"] == 2
+
+
+def test_normalize_auth_failure_maps_to_exit_auth():
+    u = hb._normalize(_fake_res(failed=True, final_response="401: missing or wrong API key"),
+                      "m", hb._Accumulator())
+    assert u.result.is_error
+    fail = runner.failure(u, None)
+    assert fail is not None and fail[0] == runner.EXIT_AUTH
+
+
+def test_normalize_quota_failure_maps_to_exit_quota():
+    u = hb._normalize(_fake_res(failed=True, final_response="429: rate limit"),
+                      "m", hb._Accumulator())
+    fail = runner.failure(u, None)
+    assert fail is not None and fail[0] == runner.EXIT_QUOTA
+
+
+def test_accumulator_maps_tool_names_back():
+    acc = hb._Accumulator()
+    acc.start("c1", "web_search", {"query": "x"})
+    acc.complete("c1", "web_search", {"query": "x"}, "result")
+    assert acc.calls[0]["tool"] == "WebSearch"  # search.py 過濾這個名字
+    assert acc.tools["WebSearch"]["calls"] == 1
+
+
+# --- runner.run / auth_check dispatch ---
+
+def test_run_dispatches_to_hermes(hermes_env, monkeypatch):
+    captured = {}
+
+    def fake_run(prompt, **kw):
+        captured.update(kw)
+        captured["prompt"] = prompt
+        return runner.Usage(), None, 0.1
+
+    monkeypatch.setattr(hb, "run", fake_run)
+    _usage, error, wall = runner.run("p", tools=["WebSearch"], max_turns=3,
+                                     token="ignored", tag="search", model=runner.FAST_MODEL)
+    assert error is None and wall == 0.1
+    assert captured["prompt"] == "p"
+    assert captured["tools"] == ["WebSearch"]
+    assert captured["max_turns"] == 3
+    assert captured["model"] == runner.FAST_MODEL  # claude 名直傳，由 hermes 後端映射
+
+
+def test_auth_check_hermes_ok(hermes_env, monkeypatch, capsys):
+    monkeypatch.setattr(hb, "probe", lambda: {"ok": True, "kind": "ok",
+                                              "message": "驗證通過", "api_key_source": None})
+    assert runner.auth_check(False) == 0
+    out = json.loads(capsys.readouterr().out)
+    assert out["ok"] is True and out["source"] == "hermes-config"
+
+
+def test_auth_check_hermes_auth_failure(hermes_env, monkeypatch):
+    monkeypatch.setattr(hb, "probe", lambda: {"ok": False, "kind": "auth",
+                                              "message": "401", "api_key_source": None})
+    assert runner.auth_check(False) == runner.EXIT_AUTH
+
+
+def test_probe_shape(hermes_env, monkeypatch):
+    ok_usage = runner.Usage()
+    ok_usage.runner_label = "hermes"
+    ok_usage.result = hb.HermesResult(is_error=False, subtype="success", errors=[],
+                                      result="ok", session_id=None, num_turns=1,
+                                      usage={}, total_cost_usd=None)
+    monkeypatch.setattr(hb, "run", lambda *a, **kw: (ok_usage, None, 0.1))
+    assert hb.probe()["ok"] is True
+
+    bad_usage = runner.Usage()
+    bad_usage.runner_label = "hermes"
+    bad_usage.result = hb.HermesResult(is_error=True, subtype="error", errors=["401"],
+                                       result=None, session_id=None, num_turns=0,
+                                       usage={}, total_cost_usd=None)
+    bad_usage.error = "authentication_failed"
+    bad_usage.error_text = "401"
+    monkeypatch.setattr(hb, "run", lambda *a, **kw: (bad_usage, None, 0.1))
+    assert hb.probe()["kind"] == "auth"
+
+
+# --- Usage.runner_label 相容 ---
+
+def test_usage_record_default_label_is_sdk():
+    assert runner.Usage().runner_label == "sdk"

@@ -427,8 +427,8 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     if args.import_sqlite:
         return import_sqlite(Path(args.import_sqlite), ROOT)
-    if runner.sdk is None:
-        print("缺 claude-agent-sdk：請用 `uv run --project packages/writer newsletter-kg` 執行", file=sys.stderr)
+    if not runner.ready():
+        print(runner.unavailable_hint(), file=sys.stderr)
         return 2
     auth = runner.pick_auth("kg")
     if auth is None:

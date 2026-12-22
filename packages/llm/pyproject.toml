@@ -1,9 +1,11 @@
 [project]
 name = "newsletter-llm"
 version = "0.1.0"
-description = "newsletter-ops 的 Claude Agent SDK 執行器：OAuth 認證、執行、失敗分類、用量紀錄"
+description = "newsletter-ops 的 LLM 執行器（Claude Agent SDK／Hermes 雙後端）：認證、執行、失敗分類、用量紀錄"
 requires-python = ">=3.10"
 # 唯一的第三方依賴 claude-agent-sdk 在這裡；下限是測試過的版本，不是已知的最低相容版本。
+# 遷移期間保留（claude 後端）；hermes 後端的依賴不入預設依賴（repo 太大、拖進 uv lock 很慢），
+# 安装方式見 hermes_backend.py 的 module docstring。
 dependencies = [
     "claude-agent-sdk>=0.2.123",
     "newsletter-shared",
