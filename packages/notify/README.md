@@ -6,7 +6,7 @@
 ```
 src/newsletter_notify/
   render_email.py        email 層：報告結構 → inline-CSS HTML（reports/<date>.html）與純文字版（reports/<date>.txt）（newsletter-render）
-  send_email.py          寄信層：Gmail SMTP 寄出 email HTML，不依賴 Claude 的 Gmail connector（newsletter-send）
+  send_email.py          寄信層：Gmail SMTP 寄出 email HTML，純 SMTP、不經過模型（newsletter-send）
 ```
 
 ## 使用

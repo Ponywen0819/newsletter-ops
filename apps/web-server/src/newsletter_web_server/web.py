@@ -17,7 +17,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--port", type=int, default=int(os.environ.get("NEWSLETTER_WEB_PORT", DEFAULT_PORT)))
     args = ap.parse_args(argv)
     if args.host not in ("127.0.0.1", "localhost", "::1"):
-        print(f"[web] 綁在 {args.host}：這個服務不做身分驗證，連得到的人都能讀寫、也能開 /auth。", file=sys.stderr)
+        print(f"[web] 綁在 {args.host}：這個服務不做身分驗證，連得到的人都能讀寫。", file=sys.stderr)
     site = Site()
     if site.index_html() is None:
         print(f"[web] 找不到 apps/web-ui/dist，頁面會回 503。先建置前端：{BUILD_COMMAND}", file=sys.stderr)

@@ -29,14 +29,15 @@ function runNote(run: RunRecord | null | undefined): { title: string; text: stri
 
 const noRetry = (run: RunRecord) => run.trigger === 'retry' || NO_RETRY.has(run.exit_code ?? 0)
 
-/** 執行失敗、不會自動重跑時：本機直接給處理的入口（認證失敗去授權頁，其他去維運頁重跑），遠端只說要在主機上處理。 */
+/** 執行失敗、不會自動重跑時：本機給維運頁的重跑入口；端點設定問題（exit 5）沒有網頁入口，只能說明。 */
 function FixHint({ run }: { run: RunRecord | null | undefined }) {
   const local = useSession()?.local
   if (!local || !run?.finished_at || !run.exit_code || !noRetry(run)) return null
+  if (run.exit_code === 5) return <> LLM 端點設定問題，請在主機上處理</>
   return (
     <>
       {' '}
-      {run.exit_code === 5 ? <Link to="/auth">到授權頁處理</Link> : <Link to="/ops">到維運頁重跑</Link>}
+      <Link to="/ops">到維運頁重跑</Link>
     </>
   )
 }

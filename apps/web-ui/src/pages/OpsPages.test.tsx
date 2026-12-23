@@ -72,13 +72,13 @@ describe('/ops', () => {
     expect(await screen.findByText('運作中')).toBeInTheDocument()
     expect(screen.getByRole('link', { name: '維運' })).toBeInTheDocument()
     expect(document.title).toBe('維運')
-    expect(screen.getByText(/在「撰寫報告」失敗（exit 5）：Claude 授權失效/)).toBeInTheDocument()
+    expect(screen.getByText(/在「撰寫報告」失敗（exit 5）：LLM 端點驗證失敗/)).toBeInTheDocument()
     const select = screen.getByLabelText('從哪一步開始')
     expect(select).toHaveValue('write')
 
     const confirm = vi.spyOn(window, 'confirm').mockReturnValue(true)
     await userEvent.click(screen.getByRole('button', { name: '執行每日流程' }))
-    expect(confirm.mock.calls[0]![0]).toContain('會用到 Claude 訂閱額度')
+    expect(confirm.mock.calls[0]![0]).toContain('會用到本地模型')
     expect(await screen.findByText('已開始')).toBeInTheDocument()
     expect(opsCalls(net).find((c) => c.method === 'POST')!.body).toEqual({ kind: 'run', from: 'write' })
 

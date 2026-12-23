@@ -29,7 +29,7 @@ def make_prod(root: Path) -> None:
         "reports/2026-11-01.md": "# 報告一", "reports/2026-11-02.md": "# 報告二",
         "data/curated/2026-11-02.json": '{"items": []}', "data/kg/2026-11-02.json": "{}",
         "data/raw/x.json": "原始資料不搬", "state/feedback.jsonl": f'{{"uid": "{UID}", "mark": "+"}}\n',
-        "state/last_run.json": '{"date": "2026-11-02"}', "state/oauth_token.json": "正式區的 token 不搬",
+        "state/last_run.json": '{"date": "2026-11-02"}',
         "state/auth_health.json": "{}", "logs/2026-11.log": "log 不搬", "reports/2026-11-02.md.lock": "",
     }.items():
         (root / name).parent.mkdir(parents=True, exist_ok=True)
@@ -64,7 +64,7 @@ def export(root: Path) -> bytes:
 
 
 def test_snapshot_round_trip(tmp_path, pg, monkeypatch):
-    """只搬報告、curated、kg 與幾個 state 檔＋Postgres KG；匯入是鏡像，token、log 與沒列的檔不動。"""
+    """只搬報告、curated、kg 與幾個 state 檔＋Postgres KG；匯入是鏡像，log 與沒列的檔不動。"""
     from newsletter_shared import kg_store
     from newsletter_shared.pg_testing import temp_schema
 
@@ -75,7 +75,7 @@ def test_snapshot_round_trip(tmp_path, pg, monkeypatch):
     assert sorted(snapshot_members(data)) == [
         "data/curated/2026-11-02.json", "data/kg/2026-11-02.json", "reports/2026-11-01.md", "reports/2026-11-02.md",
         "state/feedback.jsonl", "state/kg.json", "state/last_run.json"]
-    for name, text in {"reports/2026-10-01.md": "測試區的舊報告", "state/oauth_token.json": "測試區的 token",
+    for name, text in {"reports/2026-10-01.md": "測試區的舊報告", "state/last_job.json": "測試區的執行紀錄",
                        "state/kg_flags.jsonl": "快照沒有，要刪", "logs/x.log": "測試區的 log", "data/raw/y": "不管"}.items():
         (test / name).parent.mkdir(parents=True, exist_ok=True)
         (test / name).write_text(text, encoding="utf-8")
@@ -86,7 +86,7 @@ def test_snapshot_round_trip(tmp_path, pg, monkeypatch):
         assert stats["kg"] == "loaded" and stats["kg_events"] == 2
         assert not (test / "state" / "kg.json").exists()
         assert not (test / "reports" / "2026-10-01.md").exists() and not (test / "state" / "kg_flags.jsonl").exists()
-        assert (test / "state" / "oauth_token.json").read_text(encoding="utf-8") == "測試區的 token"
+        assert (test / "state" / "last_job.json").read_text(encoding="utf-8") == "測試區的執行紀錄"
         assert (test / "logs" / "x.log").exists() and (test / "data" / "raw" / "y").exists()
         assert (test / "reports" / "2026-11-02.md").read_text(encoding="utf-8") == "# 報告二"
         with kg_store.connect() as con:
@@ -183,7 +183,7 @@ def test_import_only_one_file(tmp_path, monkeypatch):
     assert list(stats["sha256"]) == ["state/feedback.jsonl"]
 
 
-@pytest.mark.parametrize("name", ["state/oauth_token.json", "../x", "/etc/passwd", "reports/../../x", "logs/a.log"])
+@pytest.mark.parametrize("name", ["state/last_job.json", "../x", "/etc/passwd", "reports/../../x", "logs/a.log"])
 def test_import_rejects_unexpected_paths(tmp_path, name):
     buf = io.BytesIO()
     with tarfile.open(fileobj=buf, mode="w:gz") as tar:
@@ -381,9 +381,9 @@ def test_eml_to_html():
 def test_format_status():
     st = {"worker": {"state": "idle", "next_run_at": "2026-11-15T00:00:00+00:00", "current": None,
                      "last": {"date": "2026-11-14", "trigger": "schedule", "finished_at": "x", "exit_code": 5, "step": "write"}},
-          "token": {"state": "ok", "days_left": 200}, "reports": {"count": 3, "latest": "2026-11-14"}, "feedback_rows": 9}
+          "reports": {"count": 3, "latest": "2026-11-14"}, "feedback_rows": 9}
     assert format_status("prod", st) == [
         "[prod]", "  worker：idle，下次 2026-11-15T00:00:00+00:00", "  最近一次執行：2026-11-14 schedule，失敗 exit 5（write）",
-        "  token：ok，剩 200 天", "  報告：3 份，最新 2026-11-14；回饋 9 列"]
-    lines = format_status("test", {"worker": {"error": "URLError"}, "token": {"state": "missing"}})
-    assert lines[1] == "  worker：連不到（URLError）" and lines[2] == "  token：missing"
+        "  報告：3 份，最新 2026-11-14；回饋 9 列"]
+    lines = format_status("test", {"worker": {"error": "URLError"}})
+    assert lines[1] == "  worker：連不到（URLError）"

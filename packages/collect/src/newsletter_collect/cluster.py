@@ -47,9 +47,9 @@ def parse_json(text: str) -> dict:
 
 
 def model_ask() -> Ask | None:
-    """沒有 SDK 或 token 時回 None（只用去重的結果）。"""
+    """後端不可用或沒設定時回 None（只用去重的結果）。"""
     from newsletter_llm import runner
-    if runner.sdk is None:
+    if not runner.ready():
         return None
     auth = runner.pick_auth("cluster")
     if auth is None:

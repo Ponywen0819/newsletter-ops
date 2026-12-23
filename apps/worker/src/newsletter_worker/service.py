@@ -1,20 +1,19 @@
 #!/usr/bin/env python3
 """排程服務：每天 NEWSLETTER_RUN_AT 跑一次 run_pipeline，啟動時補跑今天錯過的；GET /status、POST /run 只給 compose 內網。
-另外每天 NEWSLETTER_AUTH_CHECK_AT 驗一次 Claude 認證，結果寫 state/auth_health.json 給 web 顯示。
+另外每天 NEWSLETTER_AUTH_CHECK_AT 對 LLM 端點做健康檢查，結果寫 state/auth_health.json 給 web 顯示。
 
 用法：uv run --project apps/worker worker [--host 0.0.0.0] [--port 8790]
       uv run --project apps/worker worker --once [newsletter-collect 的參數，如 --lookback 72]
 
 要不要跑只看 state/last_run.json（run_pipeline 寫的，手動跑的也算）和 pipeline 的鎖：
-今天成功就等明天；失敗（認證、額度、被停止以外）過 RETRY_AFTER 從失敗的那步自動重跑一次，trigger 記 retry，重跑也失敗就等明天。
-認證的驗證只看 auth_health.json 的時間：今天排定時間之後驗過（web 的 /auth 測試也算）就不再驗。
-token 剩 REMIND_DAYS 裡的天數時（推算的到期日），在驗證時間寄一封提醒。
+今天成功就等明天；失敗（端點驗證失敗、限速、被停止以外）過 RETRY_AFTER 從失敗的那步自動重跑一次，trigger 記 retry，重跑也失敗就等明天。
+端點檢查只看 auth_health.json 的時間：今天排定時間之後驗過（web 的 /auth 測試也算）就不再驗。
 白天的 NEWSLETTER_ROUNDS（預設 13:00,18:00,23:00，空字串＝關掉）各跑一輪 round 工作：抓新聞進候選池、補原文、萃取進知識圖譜，
 給下一份晨報用；不寫報告、不寄信。錯過超過 ROUND_GRACE 的那輪就不補（下一輪會一起抓）。
-NEWSLETTER_SCHEDULE=off（測試區）：不排程、不補跑、不驗認證、不寄提醒與備份，只接受 POST /run 與 POST /job。
+NEWSLETTER_SCHEDULE=off（測試區）：不排程、不補跑、不驗端點、不寄備份，只接受 POST /run 與 POST /job。
 執行期的排程設定（state/schedule.json）：POST /schedule 可分別暫停 daily（每日流程）與 rounds（白天累積），
 也能覆寫每日執行時間（daily_at）與白天累積時間點（rounds_at），重啟後照舊（NEWSLETTER_RUN_AT／NEWSLETTER_ROUNDS 變成預設，被覆寫後要改回預設才會再吃環境變數）；
-關著時不跑、不寄失敗通知，重新打開或改到今天已過的時間都不補跑；認證驗證、備份與到期提醒不受影響；測試區回 403。
+關著時不跑、不寄失敗通知，重新打開或改到今天已過的時間都不補跑；端點檢查與備份不受影響；測試區回 403。
 手動的執行（POST /run、POST /job）記在 state/last_job.json：web 的維運頁（/ops）經 HTTP 呼叫這裡，讀這個檔顯示結果與 log。
 """
 from __future__ import annotations
@@ -36,7 +35,7 @@ from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 from zoneinfo import ZoneInfo
 
-from newsletter_shared import ROOT, atomic, auth_health, auth_store, lock, tz
+from newsletter_shared import ROOT, atomic, auth_health, lock, tz
 
 from . import daily
 
@@ -45,9 +44,9 @@ CATCHUP_AFTER = timedelta(minutes=5)  # 晚於排定時間這麼久才開始＝�
 TICK = 30  # 秒；每次醒來重讀牆上時鐘，不怕主機睡眠、校時
 # POST /job?kind= 可以發起的工作：模組、參數、時限（秒）。同一把 pipeline 鎖，不會和每日流程重疊
 JOBS = {
-    "kg-rebuild": ("newsletter_writer.kg", ("--rebuild",), 4 * 3600),  # 依日期重跑全部 curated，會用訂閱額度
-    "sources-check": ("newsletter_collect.run", ("--dry-run", "--no-search"), 30 * 60),  # 只抓不寫，不用 Claude
-    # 用某天的 curated 重寫那天的報告（覆蓋 reports/<date>.md），會用訂閱額度；devtools compare 用來比較改寫結果
+    "kg-rebuild": ("newsletter_writer.kg", ("--rebuild",), 4 * 3600),  # 依日期重跑全部 curated，會用模型額度
+    "sources-check": ("newsletter_collect.run", ("--dry-run", "--no-search"), 30 * 60),  # 只抓不寫，不用模型
+    # 用某天的 curated 重寫那天的報告（覆蓋 reports/<date>.md），會用模型額度；devtools compare 用來比較改寫結果
     "rewrite": ("newsletter_writer.write", ("--date", "{date}"), 60 * 60),
     "round": ("newsletter_collect.run", ("--pool",), 30 * 60),  # 白天的一輪，接著跑 THEN
 }
@@ -59,10 +58,9 @@ TEST_ONLY = {"rewrite"}  # 只在測試區（NEWSLETTER_SCHEDULE=off）開放：
 JOB_LABEL = "ops"  # 這些工作的 metrics 標籤：不混進每日執行的統計（summary 預設只看 prod）
 TAIL = 20  # 失敗時印出本次 log 的最後幾行
 HHMM_RE = re.compile(r"([01]\d|2[0-3]):([0-5]\d)")
-AUTH_EXIT = {5: "auth", 6: "quota"}  # newsletter-write 的授權失敗／額度用完（其他步驟不用 5、6）
+AUTH_EXIT = {5: "auth", 6: "quota"}  # newsletter-write 的 LLM 端點驗證失敗／限速（其他步驟不用 5、6）
 RETRY_AFTER = timedelta(minutes=30)  # 暫時性失敗（網路、來源掛掉）等這麼久重跑一次
 NO_RETRY = {0, daily.EXIT_STOPPED, *AUTH_EXIT}  # 重跑也沒用、或是人要它停的
-REMIND_DAYS = {30, 14, 7, 3, 1, 0, -1}  # token 剩這幾天時寄提醒；-1＝過期後第一天
 ASK_TIMEOUT = 300  # 追問單次執行時限（秒）
 ASK_MAX_BODY = 16384  # POST /ask body 上限（bytes）
 SWITCHES = ("daily", "rounds")  # 執行期可暫停／改時間的排程項目（存 state/schedule.json）
@@ -132,8 +130,8 @@ def say(message: str) -> None:
 
 
 STEP_LABEL = {"collect": "蒐集新聞", "write": "撰寫報告", "render": "排版", "send": "寄信"}
-EXIT_HINT = {5: "Claude 授權失效：到 /auth 重新貼上 `claude setup-token` 的 token", 6: "訂閱額度用完：等額度恢復",
-             daily.EXIT_TIMEOUT: "超過時限被停掉"}
+EXIT_HINT = {5: "LLM 端點驗證失敗：檢查 NEWSLETTER_LLM_API_KEY 與端點設定（見 deploy/newsletter.env.example）",
+             6: "模型伺服器限速／過載：稍後自動再跑", daily.EXIT_TIMEOUT: "超過時限被停掉"}
 
 
 RUN_COMMAND = ("docker compose exec worker python -c \"import urllib.request as u; "
@@ -156,17 +154,6 @@ def failure_notice(code: int, record: dict | None, tail: list[str], retried: boo
               RUN_COMMAND.format(query=query)]
     lines += ["", f"log 最後 {len(tail)} 行：", *tail]
     return {"subject": f"晨報失敗 {rec.get('date', '')}：{step}（exit {code}）", "text": "\n".join(lines) + "\n"}
-
-
-def expiry_notice(st: dict) -> dict | None:
-    """auth_store.status() → token 到期提醒的 {subject, text}；今天不用提醒就是 None。"""
-    if st.get("state") not in ("expiring", "expired") or st.get("days_left") not in REMIND_DAYS:
-        return None
-    left = "已經過期" if st["state"] == "expired" else f"剩 {st['days_left']} 天"
-    text = (f"Claude 的 OAuth token 預計 {st['expires_at']} 到期（{left}；依儲存時間推算）。\n"
-            "到期後每天的晨報會在「撰寫報告」失敗。請在自己的電腦跑 `claude setup-token`，"
-            "把新的 token 貼到 newsletter-web 的 /auth 頁面（只能從本機開）。\n")
-    return {"subject": f"晨報：Claude token {left}", "text": text}
 
 
 def send_notice(notice: dict) -> bool:
@@ -263,10 +250,8 @@ class Service:
         self.checker = auth_health.run_check
         self.notifier = send_notice
         self.beat = heartbeat
-        self.token_status = lambda: auth_store.status(auth_store.token_path())
         self.state = self.health.parent
         self.backed_up: str | None = None  # 這週寄過備份了沒（ISO 週）；重啟後讀 state/backup_week
-        self.reminded: str | None = None  # 今天檢查過到期提醒了沒（日期）；重啟後同一天可能再寄一次
         self.stop = threading.Event()
         self.current: dict | None = None  # {kind, trigger, started_at}
         self._mu = threading.Lock()
@@ -496,16 +481,7 @@ class Service:
     def check_auth(self) -> None:
         result = self.checker()
         auth_health.write(bool(result.get("ok")), str(result.get("kind", "other")), self.health)
-        say(f"認證驗證：{result.get('kind')}")
-
-    def remind(self, now: datetime) -> None:
-        local = now.astimezone(self.tz)
-        if self.reminded == f"{local:%Y-%m-%d}" or local.time() < self.check_at:
-            return
-        self.reminded = f"{local:%Y-%m-%d}"
-        if (notice := expiry_notice(self.token_status())) is not None:
-            say(notice["subject"])
-            self.notifier(notice)
+        say(f"LLM 端點檢查：{result.get('kind')}")
 
     def backup(self, now: datetime) -> None:
         local = now.astimezone(self.tz)
@@ -529,7 +505,6 @@ class Service:
     def tick(self, now: datetime) -> None:
         if not self.scheduled:
             return
-        self.remind(now)
         self.backup(now)
         if check_due(now, auth_health.read(self.health), self.check_at, self.tz):
             self.check_auth()  # 同步跑：同一輪要開始的 pipeline 排在它後面

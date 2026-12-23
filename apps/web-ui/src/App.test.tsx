@@ -128,14 +128,22 @@ describe('路由', () => {
   it.each([
     [{ exit_code: 3, trigger: 'schedule' }, null], // 30 分鐘後會自動重跑：不叫人手動
     [{ exit_code: 3, trigger: 'retry' }, ['到維運頁重跑', '/ops']],
-    [{ exit_code: 5, trigger: 'schedule' }, ['到授權頁處理', '/auth']], // 認證失敗：去授權頁
+    [{ exit_code: 5, trigger: 'schedule' }, null], // 端點設定問題：沒有網頁入口，只有文字說明
   ])('/ 產生失敗的處理入口（本機）%#', async (over, link) => {
     const run = { started_at: 'a', finished_at: 'b', step: 'collect', ...over }
     open('/', { 'GET /api/today': () => ({ json: { date: '2026-10-03', latest: null, report: null, marks: {}, run } }) }, true)
     await screen.findByRole('heading', { name: '2026-10-03 的晨報產生失敗' })
     await waitFor(() => expect(screen.getByRole('link', { name: '維運' })).toBeInTheDocument()) // session 已經到了
-    const found = screen.queryAllByRole('link', { name: /重跑|授權頁/ }).map((a) => [a.textContent, a.getAttribute('href')])
+    const found = screen.queryAllByRole('link', { name: /重跑/ }).map((a) => [a.textContent, a.getAttribute('href')])
     expect(found).toEqual(link ? [link] : [])
+  })
+
+  it('exit 5（LLM 端點設定問題）：沒有連結，只有文字說明', async () => {
+    const run = { started_at: 'a', finished_at: 'b', step: 'collect', exit_code: 5, trigger: 'schedule' }
+    open('/', { 'GET /api/today': () => ({ json: { date: '2026-10-03', latest: null, report: null, marks: {}, run } }) }, true)
+    await screen.findByRole('heading', { name: '2026-10-03 的晨報產生失敗' })
+    expect(screen.getByText(/LLM 端點設定問題，請在主機上處理/)).toBeInTheDocument()
+    expect(screen.queryByRole('link', { name: /授權/ })).toBeNull()
   })
 
   it('/ 開著過夜的 App：回到前景時上次載入超過 10 分鐘就重問，換成今天的晨報', async () => {
@@ -287,15 +295,15 @@ describe('路由', () => {
     expect(nav.queryByRole('link', { name: '晨報' })).toBeNull()
   })
 
-  it('導覽的「Claude 授權」只在本機出現；問不到 session 時當作不是本機', async () => {
+  it('導覽的「維運」只在本機出現；問不到 session 時當作不是本機', async () => {
     open('/nope', {}, true)
-    expect(await screen.findByRole('link', { name: 'Claude 授權' })).toBeInTheDocument()
+    expect(await screen.findByRole('link', { name: '維運' })).toBeInTheDocument()
   })
 
-  it('後端連不上：session 失敗不影響晨報，只是沒有授權連結', async () => {
+  it('後端連不上：session 失敗不影響晨報，只是沒有維運連結', async () => {
     open('/', { 'GET /api/session': () => ({ status: 502, json: {} }), 'GET /api/today': () => ({ json: { date: '2026-09-28', latest: null, report, marks: {} } }) })
     expect(await screen.findByRole('heading', { level: 1, name: '每日晨間簡報' })).toBeInTheDocument()
-    expect(screen.queryByRole('link', { name: 'Claude 授權' })).toBeNull()
+    expect(screen.queryByRole('link', { name: '維運' })).toBeNull()
   })
 })
 
@@ -309,11 +317,10 @@ describe('版面由路由決定', () => {
     ['/', 'reader'],
     ['/reports', 'reader'],
     ['/reports/2026-09-28', 'reader'],
-    ['/auth', 'single'],
     [`/feedback/${UID_A}`, 'single'],
     ['/nope', 'single'],
   ])('%s → %s', (path, expected) => {
-    open(path, { 'GET /api/today': never, 'GET /api/reports': never, 'GET /api/reports/2026-09-28': never, 'GET /api/auth': never, [`GET /api/feedback/${UID_A}`]: never })
+    open(path, { 'GET /api/today': never, 'GET /api/reports': never, 'GET /api/reports/2026-09-28': never, [`GET /api/feedback/${UID_A}`]: never })
     expect(layout()).toBe(expected)
   })
 
@@ -436,7 +443,7 @@ describe('版面由路由決定', () => {
     await userEvent.click(link)
     expect(await screen.findByRole('heading', { level: 1, name: '每日晨間簡報' })).toBeInTheDocument()
     expect(layout()).toBe('reader')
-    await userEvent.click(await nav.findByRole('link', { name: 'Claude 授權' }))
+    await userEvent.click(await nav.findByRole('link', { name: '維運' }))
     expect(layout()).toBe('single')
   })
 
@@ -470,11 +477,11 @@ describe('離線橫幅', () => {
     onLine.mockRestore()
   })
 
-  it('一開始就離線：直接顯示橫幅；導覽與 /auth 連結的判斷不受影響', async () => {
+  it('一開始就離線：直接顯示橫幅；導覽與維運連結的判斷不受影響', async () => {
     const onLine = vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(false)
     open('/nope', {}, true)
     expect(screen.getByText(/離線中/)).toBeInTheDocument()
-    expect(await screen.findByRole('link', { name: 'Claude 授權' })).toBeInTheDocument()
+    expect(await screen.findByRole('link', { name: '維運' })).toBeInTheDocument()
     onLine.mockRestore()
   })
 })
@@ -490,7 +497,7 @@ describe('heartbeat 與快取', () => {
     act(() => void document.dispatchEvent(new Event('visibilitychange'))) // 回到前景：重探，但結果沒變
     await vi.waitFor(() => expect(net.calls.filter((c) => c.path === '/api/heartbeat').length).toBe(2))
     expect(net.calls.filter((c) => c.path === '/api/today')).toHaveLength(1)
-    // session 與 auth-health 是載入時各問一次的（橫幅用），不在這個測試要看的探測／快取順序裡
+    // session 與 auth-health（LLM 端點健康）是載入時各問一次的，不在這個測試要看的探測／快取順序裡
     expect(net.calls.slice(0, 4).map((c) => c.path).filter((p) => p !== '/api/session' && p !== '/api/auth-health')).toEqual([
       '/api/heartbeat',
       '/api/today',

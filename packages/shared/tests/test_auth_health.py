@@ -3,10 +3,7 @@ from datetime import datetime, timezone
 
 import pytest
 
-from newsletter_shared import auth_store
 from newsletter_shared.auth_health import health_path, read, run_check, write
-
-SECRET = "sk-ant-oat01-" + "Qw7" * 12
 
 
 def test_write_read(tmp_path):
@@ -40,17 +37,10 @@ def fake(monkeypatch):
     return install
 
 
-def test_check_masks_token(fake):
-    calls = fake('noise\n{"ok": false, "kind": "auth", "message": "bad ' + SECRET + '"}\n', 5)
-    assert run_check(SECRET) == {"ok": False, "kind": "auth", "message": "bad ***"}
-    assert calls["cmd"][-2:] == ["--auth-check", "--token-from-env"] and calls["env"][auth_store.TOKEN_ENV] == SECRET
-    assert SECRET not in " ".join(calls["cmd"])
-
-
-def test_check_stored_token(fake):
-    calls = fake('{"ok": true, "kind": "ok", "message": "驗證通過"}')
-    assert run_check()["ok"] is True
-    assert calls["cmd"][-1] == "--auth-check"
+def test_check_ok(fake):
+    calls = fake('noise\n{"ok": true, "kind": "ok", "message": "驗證通過"}\n', 0)
+    assert run_check() == {"ok": True, "kind": "ok", "message": "驗證通過"}
+    assert calls["cmd"][-1] == "--auth-check"  # 裸呼叫：不帶 token、沒有 --token-from-env
 
 
 @pytest.mark.parametrize(("kw", "kind"), [

@@ -1,5 +1,4 @@
 import { type KeyboardEvent, useEffect, useRef, useState } from 'react'
-import { Link } from 'react-router-dom'
 import { api, ApiError } from '../api'
 import { useConnectivity } from '../hooks'
 import type { AskErrorKind, AskRecord, AskRequest } from '../types'
@@ -32,13 +31,9 @@ function AskErrorText({ kind, message }: { kind?: AskErrorKind; message: string 
     case 'limit':
       return <>今天的追問次數已用完</>
     case 'auth':
-      return (
-        <>
-          Claude 授權有問題（<Link to="/auth">前往授權</Link>）
-        </>
-      )
+      return <>LLM 端點設定問題，請聯絡管理員</>
     case 'quota':
-      return <>訂閱額度用完了</>
+      return <>模型額度用完了，請稍後再試</>
     case 'timeout':
       return <>追問逾時</>
     default:

@@ -144,7 +144,7 @@ describe('AskBar 與 ReportPanel 整合', () => {
     await waitFor(() => expect(screen.queryByRole('button', { name: '停止' })).toBeNull())
   })
 
-  it('error 事件依 kind 顯示對應中文說明（含 auth 連到 /auth）', async () => {
+  it('error 事件依 kind 顯示對應中文說明', async () => {
     const responses: AskEvent[] = [
       { type: 'error', kind: 'limit', message: 'limit' },
       { type: 'error', kind: 'auth', message: 'auth' },
@@ -170,8 +170,8 @@ describe('AskBar 與 ReportPanel 整合', () => {
 
     for (const [q, expected] of [
       ['q1', '今天的追問次數已用完'],
-      ['q2', 'Claude 授權有問題'],
-      ['q3', '訂閱額度用完了'],
+      ['q2', 'LLM 端點設定問題'],
+      ['q3', '模型額度用完了'],
       ['q4', '追問逾時'],
       ['q5', '自訂失敗訊息'],
     ] as const) {
@@ -179,7 +179,7 @@ describe('AskBar 與 ReportPanel 整合', () => {
       await userEvent.click(screen.getByRole('button', { name: '送出' }))
       expect(await screen.findByText(expected, { exact: false })).toBeInTheDocument()
     }
-    expect(screen.getByRole('link', { name: '前往授權' })).toHaveAttribute('href', '/auth')
+    expect(screen.queryByRole('link', { name: '前往授權' })).toBeNull() // 端點設定問題沒有網頁入口
   })
 
   it('按 Actions 的「追問」出現引文 chip、聚焦輸入框、可清除，送出時帶入 quote 與 uids', async () => {

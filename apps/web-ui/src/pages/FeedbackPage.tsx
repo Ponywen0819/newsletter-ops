@@ -116,7 +116,7 @@ export function FeedbackPage() {
             </p>
           )}
           {!same && <p>這幾篇目前的標記不一致，確認後會統一標為 {LABEL[vote]}。</p>}
-          {/* 沿用 /auth 頁的按鈕樣式 */}
+          {/* 沿用 ui-kit 的按鈕樣式 */}
           <button type="button" className="ui-btn ui-btn-primary" disabled={busy} onClick={() => void save(vote)}>
             確認標為 {LABEL[vote]}
           </button>

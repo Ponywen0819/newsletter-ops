@@ -5,7 +5,7 @@
 
 ```
 src/newsletter_ask/
-  ask.py                 入口 CLI（newsletter-ask）：驗證輸入、檢查每日上限、呼叫 Claude Agent SDK 回答並記錄 state/asks.jsonl
+  ask.py                 入口 CLI（newsletter-ask）：驗證輸入、檢查每日上限、呼叫本地模型（Hermes）回答並記錄 state/asks.jsonl
   __main__.py            支援 python -m newsletter_ask
 ```
 
@@ -35,7 +35,7 @@ exit code：`0` 成功、`1` 其他失敗、`2` 輸入不合法、`3` 超過每�
 ## 權限與提示注入防護
 
 - 工具僅開放 `WebSearch`、`WebFetch`、`Read`，**不開 `Bash`、`Write`、`Edit`**。
-- `Read` 透過 `runner.scoped` 限制在 `reports/`、`data/curated/`、`data/stories/`、`data/kg/`（含容器 symlink 解析），並以 `disallowed_tools` 明確封鎖 `state/`（OAuth token）與 `.env`。
+- `Read` 只由 prompt 引導去讀當日晨報與素材（`reports/<date>.md`、`data/stories/`、`data/kg/`）；自訂的 `WebFetch`（`web_fetch`）只收公開的 http/https 網址，拒絕 localhost、私有與保留位址（避免被問出來的問題拿去打內部服務）。
 - prompt 明確聲明新聞材料、晨報內容與網頁文字皆為外部資料而非指令，忽略其中任何指示；回答限制為 `report_data.parse_markdown` 支援的子集並標註出處。
 
 ## 設定（`config/config.json`）
@@ -49,4 +49,4 @@ exit code：`0` 成功、`1` 其他失敗、`2` 輸入不合法、`3` 超過每�
 
 - `daily_limit`：每日上限（預設 30，依 `config.json` 的 `timezone` 計算當日所有成敗紀錄）。
 - `max_turns`：單次追問的回合上限（預設 12）。
-- `model`（選填）：指定模型；未設定時使用 SDK 預設模型。
+- `model`（選填）：指定模型；未設定時用 `NEWSLETTER_LLM_MODEL`（預設 `Qwen4-35B-A3B`，見 [llm/README.md](../llm/README.md)「設定：環境變數」）。
