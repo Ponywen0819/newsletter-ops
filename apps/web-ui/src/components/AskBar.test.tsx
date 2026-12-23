@@ -171,7 +171,7 @@ describe('AskBar 與 ReportPanel 整合', () => {
     for (const [q, expected] of [
       ['q1', '今天的追問次數已用完'],
       ['q2', 'LLM 端點設定問題'],
-      ['q3', '訂閱額度用完了'],
+      ['q3', '模型額度用完了'],
       ['q4', '追問逾時'],
       ['q5', '自訂失敗訊息'],
     ] as const) {

@@ -26,9 +26,9 @@ const TRIGGER_LABEL: Record<string, string> = {
 }
 // 與 apps/worker 的 EXIT_HINT 同義
 const EXIT_HINT: Record<number, string> = {
-  2: '環境問題（例如沒有 OAuth token）',
-  5: 'Claude 授權失效，到「Claude 授權」重新貼上 token',
-  6: '訂閱額度用完，等額度恢復',
+  2: '環境問題（hermes-agent 沒裝或端點沒設定）',
+  5: 'LLM 端點驗證失敗：檢查 NEWSLETTER_LLM_API_KEY 與端點設定（見 deploy/newsletter.env.example）',
+  6: '模型伺服器限速／過載：稍後自動再跑',
   75: '已有另一條在跑，這次沒有執行',
   124: '超過時限被停掉',
   143: '被停止（worker 重啟或關機）',
@@ -439,7 +439,7 @@ function OpsPanel() {
 
   const runConfirm =
     from === 'collect' || from === 'write'
-      ? `立刻跑每日流程（從「${STEP_LABEL[from]}」開始）？會用到 Claude 訂閱額度，完成後寄出 email。`
+      ? `立刻跑每日流程（從「${STEP_LABEL[from]}」開始）？會用到本地模型，完成後寄出 email。`
       : `立刻從「${STEP_LABEL[from]}」開始，用今天已經寫好的報告重新排版並寄出 email？`
 
   return (
@@ -485,11 +485,11 @@ function OpsPanel() {
               type="button"
               className="ops-btn"
               disabled={blocked}
-              onClick={() => void send('sources-check', '抓一次所有來源，看哪些來源壞了？（不寫任何檔案，也不用 Claude）')}
+              onClick={() => void send('sources-check', '抓一次所有來源，看哪些來源壞了？（不寫任何檔案，也不用模型）')}
             >
               試抓來源
             </button>
-            <span>抓一次所有來源，列出抓到幾則與失敗的來源。不寫檔、不用 Claude，約幾分鐘。</span>
+            <span>抓一次所有來源，列出抓到幾則與失敗的來源。不寫檔、不用模型，約幾分鐘。</span>
           </li>
           <li>
             <button
@@ -499,7 +499,7 @@ function OpsPanel() {
               onClick={() =>
                 void send(
                   'kg-rebuild',
-                  '清掉知識圖譜，依日期重跑全部的新聞資料？\n\n會用掉不少 Claude 訂閱額度、可能要跑很久，期間每日流程不會開始。你標的「事實有誤／確認可信」會保留。',
+                  '清掉知識圖譜，依日期重跑全部的新聞資料？\n\n會用掉不少模型額度、可能要跑很久，期間每日流程不會開始。你標的「事實有誤／確認可信」會保留。',
                 )
               }
             >
@@ -654,7 +654,7 @@ function MetricsPanel() {
           ) : (
             <>
               <p className="ops-note">
-                共 {data.runs.length} 次，費用合計 {total.toFixed(2)} USD（只有透過 SDK 執行的步驟有費用：撰寫、搜尋、知識圖譜）。訂閱額度不是照這個金額扣，只是參考用量。
+                共 {data.runs.length} 次，費用合計 {total.toFixed(2)} USD（只有會呼叫模型的步驟有費用：撰寫、搜尋、知識圖譜）。本地端沒有計費，這個金額只是估算用量。
               </p>
               <MetricsTable runs={data.runs} showLabel={data.all} />
             </>

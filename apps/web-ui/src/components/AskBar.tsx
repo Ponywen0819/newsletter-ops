@@ -33,7 +33,7 @@ function AskErrorText({ kind, message }: { kind?: AskErrorKind; message: string 
     case 'auth':
       return <>LLM 端點設定問題，請聯絡管理員</>
     case 'quota':
-      return <>訂閱額度用完了</>
+      return <>模型額度用完了，請稍後再試</>
     case 'timeout':
       return <>追問逾時</>
     default:
