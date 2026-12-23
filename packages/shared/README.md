@@ -10,8 +10,7 @@ src/newsletter_shared/
   asks.py                晨報追問紀錄（state/asks.jsonl）：加鎖 append 與依日期讀取
   lock.py                跨程序檔案鎖 locked(path, timeout)：多個服務讀寫同一個檔案時一律從這裡排隊
   feedback.py            回饋標記格式、從報告收集人工標記（newsletter-feedback）
-  metrics.py             量測層：debug 開啟時記錄各階段耗時與 Claude token 用量（newsletter-metrics）
-  auth_store.py          OAuth token 的儲存與來源解析，llm 與 web 共用
+  metrics.py             量測層：debug 開啟時記錄各階段耗時與模型 token 用量（newsletter-metrics）
   auth_health.py         最近一次認證驗證的結果（state/auth_health.json）與驗證子程序，worker 與 web 共用
   kg_flags.py            使用者對新聞事實的判定（state/kg_flags.jsonl）：網頁的「事實有誤／確認可信」與 newsletter-kg --flag
   kg_store.py            知識圖譜（Postgres，NEWSLETTER_DATABASE_URL）的資料表、連線、實體 key 正規化、事件狀態、來源數與 dump／load；
@@ -45,8 +44,7 @@ with lock.locked(path, timeout=0):    # 搶不到就丟 lock.LockBusy；給「�
   | `state/kg_flags.jsonl` | web、`newsletter-kg --flag`（寫）、writer 的 KG（讀） | `locked`（`kg_flags.py`） |
   | `state/asks.jsonl` | 晨報追問（讀、append） | `locked`（`asks.py`） |
   | KG（Postgres，`state/kg.lock`） | writer 的 KG（寫）、web 的脈絡圖（讀） | writer：`locked(state/kg)`（萃取、比對、重建、匯入）；web 用 Postgres 唯讀連線（`kg_store.open_readonly`），不需等待寫入鎖 |
-  | `state/oauth_token.json` | web（存／刪）、llm（讀） | `locked`（存／刪）；讀不鎖，靠原子替換 |
-  | `state/auth_health.json` | worker、web（寫）、web（讀） | 沒有（整檔原子替換，最後寫的算數） |
+  | `state/auth_health.json` | worker（寫）、web（讀） | 沒有（整檔原子替換，最後寫的算數） |
   | `state/seen.json` | `newsletter-collect` | 沒有（只有一個寫入者，原子寫入） |
 
 ```bash
@@ -97,12 +95,4 @@ NEWSLETTER_DEBUG=1 NEWSLETTER_RUN_LABEL=test uv run --project packages/collect n
 - 測試不記（nx 的 `test` 任務設 `NEWSLETTER_DEBUG=0`）。
 - token 只含主 session 的 API 回合；工具內部用的小模型不在紀錄裡，所以不計。
 - `non_tool_seconds` 是總時間扣掉工具時間，含模型生成、串流與排隊。
-- 用 SDK 跑時（writer、搜尋）的用量紀錄見 [llm/README.md](../llm/README.md)「用量與成本」。
-
-## OAuth token（`auth_store.py`）
-
-只負責 token 的儲存與來源解析，`llm` 與 `web`（`/auth` 頁面）共用。使用政策（只走訂閱額度、不使用 API key）與取得方式見 [llm/README.md](../llm/README.md)「認證」。
-
-- **來源只有一個**：`state/oauth_token.json`（頁面存的；`NEWSLETTER_TOKEN_FILE` 可改路徑，權限 600、不進版控）。不讀環境變數 `CLAUDE_CODE_OAUTH_TOKEN`，理由見 [llm/README.md](../llm/README.md)「認證」。
-
-測試在 `tests/test_auth_store.py`。
+- 呼叫模型時（writer、搜尋）的用量紀錄見 [llm/README.md](../llm/README.md)「用量與成本」。
