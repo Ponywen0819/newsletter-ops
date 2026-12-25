@@ -135,7 +135,7 @@ repo 切到那個 tag（compose 檔跟著版本走）、拉同一個版本的映
 `deploy.sh` 是 service-core 範本的這個專案版本（多了等 pipeline 鎖），跟著這個 repo 的 tag 走；ssh 那段只在 service-core 維護。
 
 `selftest` 只在 PR 跑，合併到 `main` 與打 tag 都不再重跑；**只合併不打 tag 不會出新映像，也不會部署**——正式機只在打 tag 時變動。
-PR 的 `selftest` 跑在 GitHub 託管的 Ubuntu 24.04，使用獨立的 Postgres 18 服務，不需連回家中網路。發行與部署 workflow 仍跑在自架 runner（標籤 `self-hosted, linux, x64`，Windows 主機上的 Docker 容器，見 service-core 的 `common/github-runner.yml`；和正式機同一個區網），不用 GitHub 的分鐘數；x64 上建 arm64 映像靠 QEMU，比較慢。
+workflow 都跑在自架 runner（標籤 `self-hosted, linux, x64`，Windows 主機上的 Docker 容器，見 service-core 的 `common/github-runner.yml`；和正式機同一個區網），不用 GitHub 的分鐘數；x64 上建 arm64 映像靠 QEMU，比較慢。
 runner 關機時工作會排隊等它。repo 是公開的，fork 來的 PR 不會在 runner 上跑；deploy 只有 tag push 與手動觸發會跑。
 
 設定（一次）：

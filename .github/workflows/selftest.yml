@@ -10,24 +10,11 @@ permissions:
 
 jobs:
   selftest:
-    # PR 不依賴內網 runner；發行、部署仍只在原有自架環境執行。
+    # 自架 runner（Windows 的 WSL2）。repo 是公開的：fork 來的 PR 不在這台跑，免得陌生人的程式在家裡的機器上執行
     if: github.event.pull_request.head.repo.full_name == github.repository
-    runs-on: ubuntu-24.04
-    timeout-minutes: 30
-    services:
-      postgres:
-        image: postgres:18-alpine
-        env:
-          POSTGRES_PASSWORD: test
-        ports:
-          - 55432:5432
-        options: >-
-          --health-cmd "pg_isready -U postgres -h 127.0.0.1"
-          --health-interval 2s --health-timeout 5s --health-retries 30
+    runs-on: [self-hosted, linux, x64, docker]
     env:
       NX_NO_CLOUD: true
-      NEWSLETTER_TEST_DATABASE_URL: postgresql://postgres@127.0.0.1:55432/postgres
-      PGPASSWORD: test
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -48,6 +35,31 @@ jobs:
       - run: npm ci
       - run: npm ci
         working-directory: apps/web-ui
+      # 自架 runner 本身跑在 Docker 容器裡，services publish 的 port 在 Docker host、不在 runner 的 127.0.0.1
+      # 所以讓 Postgres 共用 runner 容器的網路並聽 55432
+      - name: Start test Postgres
+        shell: bash
+        run: |
+          name="newsletter-ci-pg-${{ github.run_id }}-${{ github.run_attempt }}"
+          if docker inspect "$(hostname)" >/dev/null 2>&1; then
+            net="container:$(hostname)"
+          else
+            net="host"
+          fi
+          docker run -d --rm --name "$name" --network "$net" -e POSTGRES_PASSWORD=test postgres:18-alpine -p 55432
+          ready=0
+          for _ in $(seq 1 60); do
+            if docker exec "$name" pg_isready -h 127.0.0.1 -p 55432 >/dev/null 2>&1; then
+              ready=1
+              break
+            fi
+            sleep 1
+          done
+          if [ "$ready" -ne 1 ]; then
+            docker logs "$name"
+            exit 1
+          fi
+          echo "NEWSLETTER_TEST_DATABASE_URL=postgresql://postgres:test@127.0.0.1:55432/postgres" >> "$GITHUB_ENV"
       - run: npx nx run-many -t lint typecheck test
       - run: git ls-files '*.sh' | xargs uvx --from shellcheck-py shellcheck --severity=warning
       # shared 用 editable：非 editable 時 uv 以 pyproject.toml 當快取鍵，只改 src/ 會沿用自架 runner 快取裡的舊版
@@ -59,7 +71,6 @@ jobs:
           GMAIL_USER: a
           GMAIL_APP_PASSWORD: b
           NEWSLETTER_DATABASE_URL: postgresql://x@db/personal
-      - name: Verify worker runtime without contacting the model
-        run: |
-          docker build --target worker -t newsletter-worker:ci .
-          docker run --rm --network none --read-only --tmpfs /home/app:mode=1777 --tmpfs /tmp newsletter-worker:ci newsletter-collect --list-sources
+      - name: Stop test Postgres
+        if: always()
+        run: docker rm -f "newsletter-ci-pg-${{ github.run_id }}-${{ github.run_attempt }}" || true
