@@ -1,6 +1,7 @@
 # syntax=docker/dockerfile:1
 # 一個 Dockerfile、兩個映像：--target web、--target worker。各自只帶自己的 venv，不帶原始碼與 uv。
-ARG PYTHON=python:3.11-slim-bookworm
+# 此版 Hermes 只在 Python 3.14 安裝核心依賴。
+ARG PYTHON=python:3.14-slim-bookworm
 
 # 前端的產物是靜態檔，與架構無關：在建置機的原生架構上建（arm64 映像在 x64 上建時不必經 QEMU 模擬 node）
 FROM --platform=$BUILDPLATFORM node:22-slim AS ui
@@ -20,10 +21,6 @@ FROM ${PYTHON} AS build
 COPY --from=ghcr.io/astral-sh/uv:0.11.13 /uv /usr/local/bin/
 ENV UV_PYTHON_DOWNLOADS=never UV_LINK_MODE=copy UV_COMPILE_BYTECODE=1
 WORKDIR /src
-COPY .python-version ./
-# 從 git+ 安裝 hermes-agent 需要 git（slim 映像沒有帶）
-RUN apt-get update && apt-get install -y --no-install-recommends git \
- && rm -rf /var/lib/apt/lists/*
 
 # 各自只 COPY 自己會用到的模組的 pyproject.toml（鎖檔只用 app 自己的 uv.lock）：改 worker 那邊的依賴不會讓 web 的依賴層失效，反之亦然
 FROM build AS build-web
@@ -38,12 +35,11 @@ COPY packages/shared ./packages/shared
 COPY packages/llm ./packages/llm
 COPY apps/web-server ./apps/web-server
 RUN UV_PROJECT_ENVIRONMENT=/opt/web-server uv sync --locked --no-dev --no-editable --project apps/web-server
-# LLM 後端（hermes-agent，git pin）與搜尋後端（ddgs）非 uv 依賴，另行裝進 venv（見 hermes_backend.py docstring）
-RUN uv pip install --python /opt/web-server/bin/python --no-cache \
-      "hermes-agent @ git+https://github.com/NousResearch/hermes-agent.git@a6a705983d77be85fa50121eb5f7768f4f6c321d" \
-      ddgs
 
 FROM build AS build-worker
+# 只有 worker 執行模型呼叫，web 只轉發追問。
+ADD --checksum=sha256:eb18b541bca1e2d770fdfba217aa4dff64ada7cb783e058952cb822010ed12a6 \
+    https://codeload.github.com/NousResearch/hermes-agent/tar.gz/a6a705983d77be85fa50121eb5f7768f4f6c321d /tmp/hermes.tar.gz
 COPY packages/shared/pyproject.toml ./packages/shared/
 COPY packages/llm/pyproject.toml ./packages/llm/
 COPY packages/collect/pyproject.toml ./packages/collect/
@@ -56,10 +52,10 @@ RUN UV_PROJECT_ENVIRONMENT=/opt/worker uv sync --locked --no-dev --no-editable -
 COPY packages ./packages
 COPY apps/worker ./apps/worker
 RUN UV_PROJECT_ENVIRONMENT=/opt/worker uv sync --locked --no-dev --no-editable --project apps/worker
-# LLM 後端（hermes-agent，git pin）與搜尋後端（ddgs）非 uv 依賴，另行裝進 venv（見 hermes_backend.py docstring）
-RUN uv pip install --python /opt/worker/bin/python --no-cache \
-      "hermes-agent @ git+https://github.com/NousResearch/hermes-agent.git@a6a705983d77be85fa50121eb5f7768f4f6c321d" \
-      ddgs
+# 上游禁止 wheel。保留原始碼在 venv 內，讓最終映像的 editable 路徑不變。
+RUN mkdir /opt/worker/hermes && tar -xzf /tmp/hermes.tar.gz --strip-components=1 -C /opt/worker/hermes \
+ && uv pip install --python /opt/worker/bin/python --no-cache -e '/opt/worker/hermes[ddgs]' \
+ && uv pip check --python /opt/worker/bin/python
 
 FROM ${PYTHON} AS base
 RUN useradd --create-home --uid 1000 app \
@@ -85,7 +81,8 @@ COPY --chown=app:app config ./config
 
 FROM base AS worker
 COPY --from=build-worker /opt/worker /opt/worker
-COPY --chown=app:app .claude ./.claude
+COPY --chown=app:app packages/writer/prompts ./packages/writer/prompts
 ENV PATH="/opt/worker/bin:${PATH}"
+RUN --network=none HOME=/tmp python -c "from newsletter_writer.write import load_skill_prompt; from newsletter_llm.hermes_backend import _load; import ddgs; _load(); assert load_skill_prompt().strip()"
 CMD ["worker", "--port", "8790"]
 COPY --chown=app:app config ./config

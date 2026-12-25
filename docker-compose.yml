@@ -8,11 +8,11 @@ x-app: &app
   init: true
   volumes:
     - newsletter-data:/var/lib/newsletter
-  # 只有 volume、/tmp 與家目錄（claude CLI 的設定與 session 紀錄）可寫；不需要任何 capability
+  # 只有 volume、/tmp 與家目錄（Hermes 的執行資料）可寫；不需要任何 capability
   read_only: true
   tmpfs: [/tmp, "/home/app:mode=1777"]  # 不給 mode 時 compose 建出來是 root 的 755，app 寫不進去（podman 不收 uid=）
   cap_drop: [ALL]
-  security_opt: [no-new-privileges:true]
+  security_opt: ["no-new-privileges:true"]
 
 services:
   web:
@@ -51,6 +51,9 @@ services:
       timeout: 5s
       retries: 3
     environment:
+      NEWSLETTER_LLM_BASE_URL: ${NEWSLETTER_LLM_BASE_URL:-}
+      NEWSLETTER_LLM_MODEL: ${NEWSLETTER_LLM_MODEL:-}
+      NEWSLETTER_LLM_API_KEY: ${NEWSLETTER_LLM_API_KEY:-}
       GMAIL_USER: ${GMAIL_USER:?請在 .env 設定 GMAIL_USER}
       GMAIL_APP_PASSWORD: ${GMAIL_APP_PASSWORD:?請在 .env 設定 GMAIL_APP_PASSWORD}
       # Postgres 若在 host 本機，容器內不能用 127.0.0.1，要用 host 的區網 IP 或 host.docker.internal／host.containers.internal
@@ -68,7 +71,7 @@ volumes:
 networks:
   # worker 與 web：/run、/job 會用額度、寄信，閘門碰不到（worker 不在 gw-newsletter）。
   # web 連得到（維運頁），所以「誰能觸發」由閘門決定：/ops、/api/ops* 只在區網入口放行。
-  # web 需要對外（驗 token 時呼叫 Claude），所以不設 internal
+  # worker 需要對外（蒐集新聞與呼叫模型），所以不設 internal
   be:
   # 閘門 ↔ web：由 service-core 的 gateway 建立（固定名稱與子網），所以 gateway 要先部署；不存在時 compose up 會直接失敗
   gw-newsletter:

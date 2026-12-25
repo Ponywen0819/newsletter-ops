@@ -135,7 +135,7 @@ repo 切到那個 tag（compose 檔跟著版本走）、拉同一個版本的映
 `deploy.sh` 是 service-core 範本的這個專案版本（多了等 pipeline 鎖），跟著這個 repo 的 tag 走；ssh 那段只在 service-core 維護。
 
 `selftest` 只在 PR 跑，合併到 `main` 與打 tag 都不再重跑；**只合併不打 tag 不會出新映像，也不會部署**——正式機只在打 tag 時變動。
-workflow 都跑在自架 runner（標籤 `self-hosted, linux, x64`，Windows 主機上的 Docker 容器，見 service-core 的 `common/github-runner.yml`；和正式機同一個區網），不用 GitHub 的分鐘數；x64 上建 arm64 映像靠 QEMU，比較慢。
+PR 的 `selftest` 跑在 GitHub 託管的 Ubuntu 24.04，使用獨立的 Postgres 18 服務，不需連回家中網路。發行與部署 workflow 仍跑在自架 runner（標籤 `self-hosted, linux, x64`，Windows 主機上的 Docker 容器，見 service-core 的 `common/github-runner.yml`；和正式機同一個區網），不用 GitHub 的分鐘數；x64 上建 arm64 映像靠 QEMU，比較慢。
 runner 關機時工作會排隊等它。repo 是公開的，fork 來的 PR 不會在 runner 上跑；deploy 只有 tag push 與手動觸發會跑。
 
 設定（一次）：
@@ -312,10 +312,11 @@ NEWSLETTER_PROD_SSH=me@home-host      # 正式機；用 ~/.ssh/config 的別名�
 
 ```bash
 git clone https://github.com/Ponywen0819/newsletter-ops.git ~/newsletter-ops
-cd ~/newsletter-ops && for p in apps/worker apps/web-server; do uv sync --locked --project $p; done   # 建各自的 .venv、裝專案依賴；hermes-agent 與 ddgs 另經 git 裝（見 [llm/README.md](../packages/llm/README.md)「依賴」）；沒有 Python 3.11 時 uv 會自己下載
+cd ~/newsletter-ops && uv sync --locked --project apps/web-server
 (cd apps/web-ui && npm ci && npm run build)          # 建置網頁前端到 apps/web-ui/dist；沒做的話 web service 的頁面都回 503
-uv run --project apps/worker newsletter-collect --list-sources                 # 不連網，確認設定可用
 ```
+
+接著依 [LLM 安裝步驟](../packages/llm/README.md#依賴hermes-agent-與-ddgs-另行安裝) 建立 worker 的 Python 3.14 環境與 Hermes，再執行 `apps/worker/.venv/bin/newsletter-collect --list-sources` 確認設定。
 
 **2. 機密**
 
@@ -344,7 +345,7 @@ sudo loginctl enable-linger "$USER"   # 沒登入也持續執行，開機自動�
 - 看 web：`journalctl --user -u newsletter-web -f`；看排程：`journalctl --user -u newsletter-worker -f`（下次執行時間、開始、結束），細節在 `logs/<YYYY-MM>.log`。
 - 手動跑一次：`curl -X POST http://127.0.0.1:8790/run`（會真的呼叫模型並寄信，約數分鐘、用掉模型額度）；結果看 `curl -s http://127.0.0.1:8790/status` 的 `last`。
 - 更新（`interests.md`、`config/`、程式等被追蹤的檔案）：
-  `git -C ~/newsletter-ops pull && (cd ~/newsletter-ops && uv sync --locked --project apps/worker && uv sync --locked --project apps/web-server && cd apps/web-ui && npm ci && npm run build) && systemctl --user restart newsletter-web newsletter-worker`。
+  `git -C ~/newsletter-ops pull && (cd ~/newsletter-ops && uv sync --locked --inexact --python 3.14 --project apps/worker && uv sync --locked --project apps/web-server && cd apps/web-ui && npm ci && npm run build) && systemctl --user restart newsletter-web newsletter-worker`。
   （前端沒變動時，`npm ci && npm run build` 可以省略。）`restart` 會等執行中的每日流程收尾（最多 2 分鐘）。
 
 **4. 驗收**
@@ -355,5 +356,5 @@ sudo loginctl enable-linger "$USER"   # 沒登入也持續執行，開機自動�
 | host 上 `ss -ltn \| grep 8787` | 只有 `127.0.0.1:8787`，不是 `0.0.0.0` |
 | 前面有放閘門的話 | 照 Docker 版步驟 4 驗收表裡經閘門的那幾列（區網入口、Tunnel 網域的 `/ops`、未登入的 `curl`） |
 
-頁面上要有晨報可看，`reports/<date>.md` 得先存在：還沒到 08:00 的話，在 host 上依序跑 `uv run --project apps/worker newsletter-collect`、
-`uv run --project apps/worker newsletter-write`（或上面的手動排程）先產一份。
+頁面上要有晨報可看，`reports/<date>.md` 得先存在：還沒到 08:00 的話，在 host 上依序跑 `apps/worker/.venv/bin/newsletter-collect`、
+`apps/worker/.venv/bin/newsletter-write`（或上面的手動排程）先產一份。

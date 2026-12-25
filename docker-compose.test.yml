@@ -12,7 +12,7 @@ x-app: &app
   read_only: true
   tmpfs: [/tmp, "/home/app:mode=1777"]
   cap_drop: [ALL]
-  security_opt: [no-new-privileges:true]
+  security_opt: ["no-new-privileges:true"]
   environment: &env
     NEWSLETTER_RUN_LABEL: test
     # Postgres 若在 host 本機，容器內不能用 127.0.0.1，要用 host 的區網 IP 或 host.docker.internal／host.containers.internal
@@ -24,7 +24,7 @@ services:
     build: {context: ., target: web}
     image: localhost/newsletter-ops-web:test
     command: ["newsletter-web", "--host", "0.0.0.0", "--port", "8787"]
-    # 沒有入口閘門：直接對區域網路開放，沒有登入，/auth、/ops 也在這裡
+    # 沒有入口閘門：直接對區域網路開放，沒有登入，/ops 也在這裡
     ports:
       - "18787:8787"
     environment:
@@ -55,6 +55,9 @@ services:
       # 信預設不寄，寫成 volume 的 logs/outbox/*.eml（npm run devtools -- outbox 取回來看）。
       # 要真的寄：.env 設 GMAIL_*，並設 NEWSLETTER_MAIL_OUTBOX=（空的）
       NEWSLETTER_MAIL_OUTBOX: ${NEWSLETTER_MAIL_OUTBOX-logs/outbox}
+      NEWSLETTER_LLM_BASE_URL: ${NEWSLETTER_LLM_BASE_URL:-}
+      NEWSLETTER_LLM_MODEL: ${NEWSLETTER_LLM_MODEL:-}
+      NEWSLETTER_LLM_API_KEY: ${NEWSLETTER_LLM_API_KEY:-}
       GMAIL_USER: ${GMAIL_USER:-}
       GMAIL_APP_PASSWORD: ${GMAIL_APP_PASSWORD:-}
       NEWSLETTER_MAIL_TO: ${NEWSLETTER_MAIL_TO:-${GMAIL_USER:-}}
