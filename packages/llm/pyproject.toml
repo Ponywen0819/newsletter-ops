@@ -3,10 +3,7 @@ name = "newsletter-llm"
 version = "0.1.0"
 description = "newsletter-ops 的 LLM 執行器（Hermes 後端／本地模型）：認證、執行、失敗分類、用量紀錄"
 requires-python = ">=3.10"
-# Hermes 後端依賴（hermes-agent）不入預設依賴（repo 很大、拖進 uv lock 很慢），部署映像另裝：
-#   uv pip install "hermes-agent @ git+https://github.com/NousResearch/hermes-agent.git@a6a705983d77be85fa50121eb5f7768f4f6c321d"
-#   （DuckDuckGo 搜尋後端另需：uv pip install ddgs）
-# 本模組延遲 import hermes，單測不裝它也跑得動；安裝方式見 hermes_backend.py 的 module docstring。
+# Hermes 後端為延遲載入，worker 另裝；版本與安裝方式見 README.md。
 dependencies = [
     "newsletter-shared",
 ]

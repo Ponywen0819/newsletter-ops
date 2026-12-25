@@ -33,12 +33,19 @@ npx nx run llm:test                                           # tests/ 底下的
 
 ## 依賴：hermes-agent 與 ddgs 另行安裝
 
-`hermes-agent` 刻意**不在** `pyproject.toml` 的依賴裡：repo 很大，拖進 `uv lock` 會很慢。部署映像用 git pin 另行裝進 venv：
+`hermes-agent` 刻意**不在** `pyproject.toml` 的依賴裡：repo 很大，拖進 `uv lock` 會很慢。Dockerfile 固定上游 commit 與封存檔 SHA-256，只在 worker 安裝。這個版本的核心依賴只在 Python 3.14 安裝，且上游禁止建立 wheel；請保留原始碼目錄，不要直接 `uv pip install git+…`。非容器環境請在專案根目錄執行：
 
 ```bash
-uv pip install "hermes-agent @ git+https://github.com/NousResearch/hermes-agent.git@a6a705983d77be85fa50121eb5f7768f4f6c321d"
-uv pip install ddgs    # DuckDuckGo 搜尋後端，免 API 金鑰
+uv sync --locked --python 3.14 --project apps/worker
+src=apps/worker/.venv/hermes
+mkdir -p "$src"
+curl -fsSL https://codeload.github.com/NousResearch/hermes-agent/tar.gz/a6a705983d77be85fa50121eb5f7768f4f6c321d -o "$src.tar.gz"
+printf '%s  %s\n' eb18b541bca1e2d770fdfba217aa4dff64ada7cb783e058952cb822010ed12a6 "$src.tar.gz" | shasum -a 256 -c - && tar -xzf "$src.tar.gz" --strip-components=1 -C "$src"
+uv pip install --python apps/worker/.venv/bin/python -e "$src[ddgs]"
+uv pip check --python apps/worker/.venv/bin/python
 ```
+
+一般更新請用 `uv sync --locked --inexact --python 3.14 --project apps/worker`，避免移除另裝的依賴。重建 venv 或變更 Hermes 版本時，重新執行完整安裝步驟。
 
 本模組**延遲 import** hermes（第一次執行時才載入），所以單元測試不裝它也跑得動；沒裝時 `ready()` 回傳 `False`，呼叫端印出安裝提示並以 exit 2 結束。
 網頁搜尋用 `ddgs`（DuckDuckGo，免費、免 API 金鑰）；抓網頁內容則用自訂的 `web_fetch` 工具（ask 的功能）。

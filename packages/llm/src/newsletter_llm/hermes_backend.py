@@ -8,8 +8,7 @@ runner 定義的契約，是 runner 唯一的後端（claude 後端已移除）�
   NEWSLETTER_LLM_API_KEY    本地伺服器金鑰（必填；值不要進版控）
 
 依賴：hermes-agent 不在預設依賴（repo 很大、拖進 uv lock 會很慢），部署映像另裝：
-  uv pip install "hermes-agent @ git+https://github.com/NousResearch/hermes-agent.git@a6a705983d77be85fa50121eb5f7768f4f6c321d"
-  （DuckDuckGo 搜尋後端另需：uv pip install ddgs）
+  Python 3.14，以 editable 模式安裝含 ddgs 的固定版本（見 packages/llm/README.md）。
 本模組延遲 import hermes，單測不裝它也跑得動。
 
 實測依據（spikes/001、002，結論見 spikes/*/README.md）：
@@ -33,11 +32,7 @@ from newsletter_shared import ROOT
 DEFAULT_BASE_URL = "http://user-ubuntu:8080/v1"
 DEFAULT_MODEL = "Qwen4-35B-A3B"
 
-INSTALL_HINT = (
-    "Hermes 後端不可用：缺 hermes-agent。部署映像請安裝 "
-    "git+https://github.com/NousResearch/hermes-agent.git@a6a705983d77be85fa50121eb5f7768f4f6c321d"
-    "（搜尋後端另需 ddgs）"
-)
+INSTALL_HINT = "Hermes 後端不可用：請用 Python 3.14 安裝 hermes-agent[ddgs]（editable，見 packages/llm/README.md）"
 
 # probe() 用的最小驗證提示：一個回合、不開工具，只問端點可達＋金鑰正確。
 CHECK_PROMPT = "Reply with the single word: ok"
