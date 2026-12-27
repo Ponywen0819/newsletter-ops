@@ -21,7 +21,7 @@ from datetime import datetime
 from pathlib import Path
 
 from newsletter_llm import runner
-from newsletter_shared import ROOT, asks, net, report_data, tz
+from newsletter_shared import ROOT, asks, net, readability, report_data, tz
 
 TOOLS = ["WebSearch", "WebFetch", "Read"]  # WebSearch→web；WebFetch／Read 皆以沙盒自訂工具提供（不開 Hermes file toolset）
 ITEM_FIELDS = ("title", "source", "url", "published", "summary", "fulltext")
@@ -223,10 +223,11 @@ def _web_fetch_tool() -> dict:
                 raw = net.read_bounded(r, max_bytes=2_000_000).decode("utf-8", "replace")
         except Exception as exc:  # 把任何抓取失敗轉成字串給模型
             return f"web_fetch 失敗：{exc}"
-        text = _re.sub(r"<(script|style)[^>]*>.*?</\1>", " ", raw, flags=_re.S | _re.I)
-        text = _re.sub(r"<[^>]+>", " ", text)
-        text = html.unescape(_re.sub(r"\s+", " ", text)).strip()
-        return text[:8000] or "（無法解析出內文）"
+        if "html" in ctype or "<html" in raw[:512].lower() or "<body" in raw[:1024].lower():
+            text = readability.extract_for_url(url, raw, max_chars=8000, paragraphs=True)
+        else:
+            text = _re.sub(r"\s+", " ", html.unescape(raw)).strip()[:8000]
+        return text or "（無法解析出內文）"
     return {"name": "web_fetch",
             "description": "讀取指定網址的網頁內容並回傳純文字。只接受公網 http/https 網址。",
             "parameters": {"type": "object",
