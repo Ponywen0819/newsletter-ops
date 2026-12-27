@@ -1,5 +1,5 @@
 # 全 repo 共用的 Ruff 設定（uvx ruff@0.17.3 check）
-target-version = "py311"
+target-version = "py314"
 
 [lint]
 # 只開抓 bug 與明顯 smell 的規則，不開純風格的

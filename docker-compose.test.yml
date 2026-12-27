@@ -10,9 +10,16 @@ x-app: &app
   volumes:
     - newsletter-data:/var/lib/newsletter
   read_only: true
-  tmpfs: [/tmp, "/home/app:mode=1777"]
+  tmpfs:
+    - /tmp:nosuid,nodev,size=256m
+    - /home/app:mode=1777,nosuid,nodev,size=256m
   cap_drop: [ALL]
   security_opt: [no-new-privileges:true]
+  logging:
+    driver: json-file
+    options:
+      max-size: "10m"
+      max-file: "3"
   environment: &env
     NEWSLETTER_RUN_LABEL: test
     # Postgres 若在 host 本機，容器內不能用 127.0.0.1，要用 host 的區網 IP 或 host.docker.internal／host.containers.internal
@@ -34,6 +41,7 @@ services:
       test: ["CMD-SHELL", "python -c \"import urllib.request as u; u.urlopen('http://127.0.0.1:8787/reports', timeout=3)\""]
       interval: 30s
       timeout: 5s
+      start_period: 15s
       retries: 3
 
   worker:
@@ -48,10 +56,14 @@ services:
       test: ["CMD-SHELL", "python -c \"import urllib.request as u; u.urlopen('http://127.0.0.1:8790/status', timeout=3)\""]
       interval: 30s
       timeout: 5s
+      start_period: 15s
       retries: 3
     environment:
       <<: *env
       NEWSLETTER_SCHEDULE: "off"
+      NEWSLETTER_LLM_API_KEY: ${NEWSLETTER_LLM_API_KEY:-}
+      NEWSLETTER_LLM_BASE_URL: ${NEWSLETTER_LLM_BASE_URL:-}
+      NEWSLETTER_LLM_MODEL: ${NEWSLETTER_LLM_MODEL:-}
       # 信預設不寄，寫成 volume 的 logs/outbox/*.eml（npm run devtools -- outbox 取回來看）。
       # 要真的寄：.env 設 GMAIL_*，並設 NEWSLETTER_MAIL_OUTBOX=（空的）
       NEWSLETTER_MAIL_OUTBOX: ${NEWSLETTER_MAIL_OUTBOX-logs/outbox}

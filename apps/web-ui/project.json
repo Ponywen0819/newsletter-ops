@@ -7,7 +7,7 @@
   ],
   "targets": {
     "install": {
-      "command": "npm install --no-audit --no-fund",
+      "command": "npm ci --no-audit --no-fund",
       "options": {
         "cwd": "{projectRoot}"
       }

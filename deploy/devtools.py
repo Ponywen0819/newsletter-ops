@@ -301,20 +301,22 @@ class Target:
         return f"{self.name}（{self.ssh or '本機'}，{self.runtime}，{self.project}）"
 
     def argv(self) -> list[str]:
-        filters = (f"--filter label=com.docker.compose.project={self.project} "
-                   "--filter label=com.docker.compose.service=worker")
+        project_filter = f"label=com.docker.compose.project={self.project}"
+        service_filter = "label=com.docker.compose.service=worker"
         if self.ssh is None:
-            cid = self.local_container(filters)
+            cid = self.local_container(["--filter", project_filter, "--filter", service_filter])
             return [self.runtime, "exec", "-i", cid, "python", "-c", BOOT]
         rt = shlex.quote(self.runtime)
+        filters = f"--filter {shlex.quote(project_filter)} --filter {service_filter}"
+        err_msg = shlex.quote(f"找不到 {self.project} 的 worker 容器（沒在跑？）")
         remote = (f"cid=$({rt} ps -q {filters} | head -n1); "
-                  f"[ -n \"$cid\" ] || {{ echo '找不到 {self.project} 的 worker 容器（沒在跑？）' >&2; exit 69; }}; "
+                  f"[ -n \"$cid\" ] || {{ echo {err_msg} >&2; exit 69; }}; "
                   f"exec {rt} exec -i \"$cid\" python -c {shlex.quote(BOOT)}")
         return ["ssh", "-T", self.ssh, remote]
 
-    def local_container(self, filters: str) -> str:
+    def local_container(self, filters: list[str]) -> str:
         try:
-            out = subprocess.run([self.runtime, "ps", "-q", *filters.split()], capture_output=True, text=True,
+            out = subprocess.run([self.runtime, "ps", "-q", *filters], capture_output=True, text=True,
                                  check=True).stdout.split()
         except (OSError, subprocess.CalledProcessError) as exc:
             raise DevError(f"{self.runtime} ps 失敗：{exc}") from None
@@ -339,9 +341,18 @@ def load_env(environ: dict | None = None, dotenv: Path = REPO / ".env") -> dict:
     env = dict(os.environ if environ is None else environ)
     with contextlib.suppress(OSError):
         for line in dotenv.read_text(encoding="utf-8").splitlines():
-            key, sep, value = line.strip().partition("=")
+            stripped = line.strip()
+            if not stripped or stripped.startswith("#"):
+                continue
+            key, sep, value = stripped.partition("=")
+            key = key.strip()
             if sep and key.startswith(("NEWSLETTER_PROD_", "NEWSLETTER_TEST_")) and key not in env:
-                env[key] = value.strip().strip("'\"")
+                v = value.strip()
+                if len(v) >= 2 and v[0] == v[-1] and v[0] in ("'", '"'):
+                    v = v[1:-1]
+                elif " #" in v:
+                    v = v.split(" #", 1)[0].rstrip()
+                env[key] = v
     return env
 
 
