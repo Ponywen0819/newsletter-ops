@@ -40,7 +40,7 @@ def read(path: Path) -> dict | None:
 def run_check(root: Path = ROOT) -> dict:
     """跑 `newsletter-llm --auth-check`（同一個 venv 要裝著 newsletter-llm），回傳 {ok, kind, message}。"""
     cmd = [sys.executable, "-m", "newsletter_llm.runner", "--auth-check"]
-    env = {**os.environ, "PYTHONUTF8": "1"}  # 子程序的 stdout 一律 UTF-8（Windows 預設是系統編碼）
+    env = {**os.environ, "PYTHONUTF8": "1", "NEWSLETTER_ROOT": str(root)}  # 子程序鎖定目標 ROOT 且 stdout 一律 UTF-8
     try:
         p = subprocess.run(cmd, cwd=root, env=env, stdin=subprocess.DEVNULL, capture_output=True, encoding="utf-8", errors="replace", check=False,
                            timeout=CHECK_TIMEOUT)

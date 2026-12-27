@@ -31,7 +31,16 @@ TYPES = {"org", "person", "product", "place", "other"}
 KINDS = {"same", "follow", "contradict", "retract"}
 STATUSES = ("active", "disputed", "invalid")
 TABLES = ("items", "events", "mentions", "links")
+_COLUMNS = {
+    "items": ("uid", "date", "title", "url", "source", "version"),
+    "events": ("id", "uid", "date", "summary", "quote", "related"),
+    "mentions": ("id", "event", "key", "name", "type"),
+    "links": ("src", "dst", "kind", "quote", "date"),
+}
 _ORDER = {"items": "uid", "events": "id", "mentions": "id", "links": "src, dst, kind, date"}
+_INIT_URLS: set[str] = set()
+READ_TIMEOUT = "10s"
+WRITE_TIMEOUT = "60s"
 
 
 def norm(text: str) -> str:
@@ -46,7 +55,10 @@ def connect() -> psycopg.Connection:
         raise RuntimeError(f"缺少環境變數 {ENV}（Postgres 連線字串）")
     con = psycopg.connect(url, autocommit=True, connect_timeout=5)
     try:
-        con.execute(SCHEMA)
+        con.execute(f"SET statement_timeout = '{WRITE_TIMEOUT}'")
+        if url not in _INIT_URLS:
+            con.execute(SCHEMA)
+            _INIT_URLS.add(url)
     except BaseException:
         con.close()
         raise
@@ -61,6 +73,7 @@ def open_readonly() -> psycopg.Connection | None:
     con = psycopg.connect(url, autocommit=True, connect_timeout=5)
     try:
         con.execute("SET default_transaction_read_only = on")
+        con.execute(f"SET statement_timeout = '{READ_TIMEOUT}'")
         row = con.execute("SELECT to_regclass('events')").fetchone()
         if row is None or row[0] is None:
             con.close()
@@ -100,38 +113,52 @@ def sources(con: psycopg.Connection, eid: int, own: str) -> int:
     return sources_many(con, {eid: own})[eid]
 
 
-def sources_many(con: psycopg.Connection, own: dict[int, str]) -> dict[int, int]:
-    """sources() 的批次版：{事件 id: 自己的來源} → {事件 id: 來源數}，一次查詢。"""
+def sources_many(con: psycopg.Connection, own: dict[int, str],
+                 flags: dict[str, str] | None = None) -> dict[int, int]:
+    """sources() 的批次版：{事件 id: 自己的來源} → {事件 id: 來源數}；沿 same 邊做遞移展開，並略過標為 wrong 的項目。"""
     if not own:
         return {}
     ids = list(own)
     found: dict[int, set[str]] = {eid: {src} for eid, src in own.items()}
-    for eid, source in con.execute(
-            """SELECT x.eid, i.source FROM (
-                   SELECT src AS eid, dst AS other FROM links WHERE kind='same' AND src = ANY(%s)
-                   UNION ALL
-                   SELECT dst, src FROM links WHERE kind='same' AND dst = ANY(%s)) x
-               JOIN events e ON e.id = x.other JOIN items i ON i.uid = e.uid""", (ids, ids)):
-        found[eid].add(source)
+    wrong = {uid for uid, fl in (flags or {}).items() if fl == "wrong"}
+    for eid, other_uid, source in con.execute(
+            """WITH RECURSIVE reach(root, node, depth) AS (
+                   SELECT unnest(%s::bigint[]), unnest(%s::bigint[]), 0
+                   UNION
+                   SELECT r.root,
+                          CASE WHEN l.src = r.node THEN l.dst ELSE l.src END,
+                          r.depth + 1
+                   FROM reach r
+                   JOIN links l ON l.kind = 'same' AND (l.src = r.node OR l.dst = r.node)
+                   WHERE r.depth < 4
+               )
+               SELECT DISTINCT r.root, e.uid, i.source
+               FROM reach r
+               JOIN events e ON e.id = r.node
+               JOIN items i ON i.uid = e.uid
+               WHERE r.node <> r.root""", (ids, ids)):
+        if other_uid not in wrong:
+            found[eid].add(source)
     return {eid: len(srcs) for eid, srcs in found.items()}
 
 
 def dump(con: psycopg.Connection) -> dict[str, list[list]]:
     """匯出四張表為可 JSON 化的 {表名: [[欄位...], ...]}，順序穩定。"""
-    return {table: [list(row) for row in con.execute(f"SELECT * FROM {table} ORDER BY {_ORDER[table]}")]
+    return {table: [list(row) for row in con.execute(f"SELECT {', '.join(_COLUMNS[table])} FROM {table} ORDER BY {_ORDER[table]}")]
             for table in TABLES}
 
 
 def load(con: psycopg.Connection, data: dict[str, list[list]]) -> None:
     """在單一交易內清空並載入四張表，最後將 events.id 與 mentions.id 的序號設成 MAX(id)+1。"""
     with con.transaction():
-        for table in TABLES:
+        for table in reversed(TABLES):
             con.execute(f"DELETE FROM {table}")
         with con.cursor() as cur:
             for table in TABLES:
                 rows = data.get(table) or []
                 if rows:
-                    marks = ",".join(["%s"] * len(rows[0]))
-                    cur.executemany(f"INSERT INTO {table} VALUES ({marks})", rows)
+                    cols = _COLUMNS[table]
+                    marks = ",".join(["%s"] * len(cols))
+                    cur.executemany(f"INSERT INTO {table} ({', '.join(cols)}) VALUES ({marks})", rows)
         for table in ("events", "mentions"):
             con.execute(f"SELECT setval(pg_get_serial_sequence('{table}', 'id'), COALESCE(MAX(id), 0) + 1, false) FROM {table}")

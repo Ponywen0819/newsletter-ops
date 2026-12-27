@@ -79,7 +79,7 @@ def test_summary_line():
 def test_constants():
     assert PIPELINE_STEPS == ("collect", "write", "render", "send")
     assert STAGES == ("fetch", "curate", "search", "enrich", "claude", "render", "pipeline")
-    assert COST_STAGES == ("claude", "search", "kg_extract", "kg_relate")
+    assert COST_STAGES == ("claude", "search", "cluster", "kg_extract", "kg_relate", "ask")
 
 
 def test_read_day_rows(tmp_path):
@@ -187,7 +187,7 @@ def test_record_writes_under_lock(tmp_path, monkeypatch):
     held: list[bool] = []
 
     def spy(self, *a, **k):
-        if self.parent == tmp_path:
+        if self.parent == tmp_path and self.suffix == ".jsonl":
             held.append(metrics._WRITE_LOCK.locked())
         return real_open(self, *a, **k)
 

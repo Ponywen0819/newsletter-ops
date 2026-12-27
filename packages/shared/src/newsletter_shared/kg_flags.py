@@ -6,6 +6,7 @@ wrong＝這則的事實有誤（它的事件失效，它對別則的矛盾／撤
 from __future__ import annotations
 
 import json
+import sys
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -18,15 +19,23 @@ FLAGS = {"wrong", "trusted", ""}
 
 
 def read(path: Path = PATH) -> dict[str, str]:
-    """uid → wrong／trusted（取消的不在裡面）。"""
+    """uid → wrong／trusted（取消的不在裡面）；跳過損壞的列避免單行異常影響全站。"""
     rows: dict[str, str] = {}
     if path.exists():
         with locked(path):
             lines = path.read_text(encoding="utf-8").splitlines()
-        for line in lines:
-            if line.strip():
+        for lineno, line in enumerate(lines, 1):
+            if not line.strip():
+                continue
+            try:
                 row = json.loads(line)
-                rows[row["uid"]] = row.get("flag", "")
+            except json.JSONDecodeError:
+                print(f"! 跳過損壞的 {path.name} 第 {lineno} 列", file=sys.stderr)
+                continue
+            if isinstance(row, dict) and isinstance(row.get("uid"), str):
+                flag = row.get("flag", "")
+                if isinstance(flag, str):
+                    rows[row["uid"]] = flag
     return {uid: flag for uid, flag in rows.items() if flag}
 
 
