@@ -85,7 +85,7 @@ def test_connect_autocommit_and_idempotent(pg):
 def test_dump_load_round_trip(ro):
     """devtools 的快照與 SQLite 匯入用：dump 是可 JSON 化的 {表: [列]}，load 整批取代，id 序號接在最大值後面。"""
     data = dump(ro)
-    assert set(data) == {"items", "events", "mentions", "links"}
+    assert set(data) == {"items", "events", "mentions", "links", "entity_aliases"}
     assert len(data["events"]) == 3 and len(data["links"]) == 2
     data = json.loads(json.dumps(data))
     con = connect()
@@ -96,5 +96,31 @@ def test_dump_load_round_trip(ro):
         assert con.execute("INSERT INTO events(uid) VALUES ('d') RETURNING id").fetchone()[0] == 4
         assert con.execute("INSERT INTO mentions(event, key) VALUES (4, 'k') RETURNING id").fetchone()[0] > max(
             r[0] for r in data["mentions"])
+    finally:
+        con.close()
+
+
+def test_entity_aliases_sync_resolve_and_merge(pg, tmp_path):
+    """別名表支援遞移展開、查詢解析與歸併既有 mentions（含同一事件重複實體去重）。"""
+    from newsletter_shared.kg_store import alias_map, load_alias_file, merge_aliases, norm, resolve_key, sync_aliases
+
+    cfg = tmp_path / "entity_aliases.json"
+    cfg.write_text(json.dumps({"NVIDIA": ["輝達", "NVDA"], "NVDA": ["Nvidia Corp."]}), encoding="utf-8")
+    loaded = load_alias_file(cfg)
+    con = connect()
+    try:
+        assert sync_aliases(con, loaded) == 3
+        amap = alias_map(con)
+        assert amap[norm("輝達")] == ("nvidia", "NVIDIA")
+        assert amap[norm("Nvidia Corp.")] == ("nvidia", "NVIDIA")
+        assert resolve_key(con, norm("輝達")) == "nvidia"
+        assert resolve_key(con, "unknown") == "unknown"
+        # 插入同事件同時提到別名與正名的 mentions，merge 後只留一筆正名
+        eid = con.execute("INSERT INTO events(uid, date, summary, quote) VALUES ('u1','2026-01-01','s','q') RETURNING id").fetchone()[0]
+        con.execute("INSERT INTO mentions(event, key, name, type) VALUES (%s,%s,%s,'org')", (eid, norm("輝達"), "輝達"))
+        con.execute("INSERT INTO mentions(event, key, name, type) VALUES (%s,%s,%s,'org')", (eid, "nvidia", "NVIDIA"))
+        assert merge_aliases(con) >= 1
+        rows = con.execute("SELECT key, name FROM mentions WHERE event=%s", (eid,)).fetchall()
+        assert rows == [("nvidia", "NVIDIA")]
     finally:
         con.close()

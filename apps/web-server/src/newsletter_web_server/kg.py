@@ -124,6 +124,7 @@ class Graph:
         flags = self.flags()
         try:
             with self._open() as con:
+                key = kg_store.resolve_key(con, key)
                 named = con.execute("""SELECT name, type, COUNT(*) AS n FROM mentions WHERE key=%s
                                        GROUP BY name, type ORDER BY n DESC, name LIMIT 1""", (key,)).fetchone()
                 if named is None:
@@ -160,7 +161,17 @@ class Graph:
             with con:
                 if q and not key:  # 只有標點：沒有能比的
                     return {"q": q, "available": True, "since": None, "entities": []}
-                where, args, limit = ("strpos(m.key, %s) > 0", [key], SEARCH_LIMIT) if q else ("e.date >= %s", [since], TOP_LIMIT)
+                if q:
+                    aliases = kg_store.alias_map(con)
+                    matched_canonical = [ck for ak, (ck, _) in aliases.items() if key in ak]
+                    if matched_canonical:
+                        where = "(strpos(m.key, %s) > 0 OR m.key = ANY(%s))"
+                        args = [key, list(dict.fromkeys(matched_canonical))]
+                    else:
+                        where, args = "strpos(m.key, %s) > 0", [key]
+                    limit = SEARCH_LIMIT
+                else:
+                    where, args, limit = "e.date >= %s", [since], TOP_LIMIT
                 rows = con.execute(
                     f"""SELECT m.key, MIN(m.name), MIN(m.type), COUNT(DISTINCT m.event) AS n, MAX(e.date) AS last
                         FROM mentions m JOIN events e ON e.id=m.event WHERE {where}
