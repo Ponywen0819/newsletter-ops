@@ -14,8 +14,10 @@ import sys
 from datetime import datetime, timezone
 from pathlib import Path
 
+from newsletter_shared import ROOT, state_store
 from newsletter_shared.lock import locked
-from newsletter_shared import ROOT
+
+DEFAULT_PATH = ROOT / "state" / "feedback.jsonl"
 
 MARK_RE = re.compile(r"<!--\s*mark:\s*([+-]{0,2})\s*uid=([0-9a-f]{16})\s*-->")
 VALID_MARKS = {"+", "-", "++", "--"}
@@ -71,7 +73,8 @@ def build_row(uid: str, mark: str, report: str, item: dict, collected_at: str | 
 
 
 def read_feedback(path: Path) -> dict[str, dict]:
-    """讀 feedback.jsonl，同一個 uid 以最後一筆為準（檔案是 append 出來的）；跳過殘缺或壞掉的列。"""
+    """讀 feedback.jsonl，同一個 uid 以最後一筆為準（檔案是 append 出來的）；跳過殘缺或壞掉的列。
+    若操作預設路徑且已設 NEWSLETTER_DATABASE_URL，會優先從 Postgres state_feedback 合併讀取。"""
     rows: dict[str, dict] = {}
     if path.exists():
         for lineno, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
@@ -84,12 +87,21 @@ def read_feedback(path: Path) -> dict[str, dict]:
                 continue
             if isinstance(row, dict) and isinstance(row.get("uid"), str):
                 rows[row["uid"]] = row
+    if state_store.use_postgres(path, DEFAULT_PATH):
+        try:
+            pg_rows = state_store.read_feedback()
+            if pg_rows:
+                rows.update(pg_rows)
+            elif rows:
+                state_store.upsert_feedback(list(rows.values()))
+        except Exception as exc:
+            print(f"! Postgres state_feedback 讀取失敗，退回檔案：{exc}", file=sys.stderr)
     return rows
 
 
 def append_rows(path: Path, rows: list[dict]) -> None:
     """只往後加，從不改寫舊內容。web 與 collect 都是「先讀再 append」，呼叫端要在 lock.locked(path) 裡排隊，
-    才不會依過期的狀態做決定。"""
+    才不會依過期的狀態做決定。操作預設 feedback.jsonl 且有 Postgres 時同步 upsert 至 state_feedback。"""
     data = "".join(json.dumps(row, ensure_ascii=False) + "\n" for row in rows).encode("utf-8")
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.open("ab+") as fh:
@@ -101,6 +113,11 @@ def append_rows(path: Path, rows: list[dict]) -> None:
         fh.write(data)
         fh.flush()
         os.fsync(fh.fileno())
+    if state_store.use_postgres(path, DEFAULT_PATH):
+        try:
+            state_store.upsert_feedback(rows)
+        except Exception as exc:
+            print(f"! Postgres state_feedback 同步失敗（檔案已寫入）：{exc}", file=sys.stderr)
 
 
 def collect(root: Path = ROOT) -> int:
