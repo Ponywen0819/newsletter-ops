@@ -716,6 +716,96 @@ def cmd_restore_feedback(args, env) -> int:
     return 0 if ok else 1
 
 
+def evaluate_day(curated_path: Path, report_path: Path, kg_path: Path | None = None) -> dict:
+    """量化評估單日晨報：格式、覆蓋率、重複連結與事實忠實度（grounding）。"""
+    from newsletter_shared import grounding, report_data
+
+    curated = json.loads(curated_path.read_text(encoding="utf-8"))
+    md = report_path.read_text(encoding="utf-8")
+    kg_bg = json.loads(kg_path.read_text(encoding="utf-8")) if (kg_path and kg_path.is_file()) else None
+    want = [i["uid"] for i in curated.get("items") or [] if isinstance(i, dict) and isinstance(i.get("uid"), str)]
+    optional = {i["uid"] for i in curated.get("near_misses") or [] if isinstance(i, dict) and isinstance(i.get("uid"), str)}
+    try:
+        parsed = report_data.parse_report(md)
+        format_ok = True
+    except ValueError:
+        return {"date": report_path.stem, "format_ok": False, "coverage_rate": 0.0,
+                "missing_uids": len(want), "unknown_uids": 0, "url_mismatches": 0,
+                "ungrounded_numbers": 0, "duplicate_urls": 0, "item_count": 0, "char_count": len(md)}
+    got = report_data.uids_of(parsed)
+    got_set = set(got)
+    missing = [u for u in want if u not in got_set]
+    gr = grounding.check_report(md, curated, kg_bg)
+    urls = re.findall(r"https?://[^\s)>\]\"']+", md)
+    dup_urls = len(urls) - len(set(urls))
+    return {
+        "date": report_path.stem,
+        "format_ok": format_ok,
+        "coverage_rate": round((len(want) - len(missing)) / len(want), 3) if want else 1.0,
+        "missing_uids": len(missing),
+        "unknown_uids": len(gr["unknown_uids"]),
+        "near_misses_used": len(got_set & optional),
+        "url_mismatches": len(gr["url_mismatches"]),
+        "ungrounded_numbers": len(gr["ungrounded_numbers"]),
+        "duplicate_urls": dup_urls,
+        "item_count": len(got),
+        "char_count": len(md),
+    }
+
+
+def evaluate_dir(root: Path, reports_dir: Path | None = None) -> dict:
+    """對多日 golden curated／reports 批次跑回歸評估，回傳逐日與彙總指標。"""
+    curated_dir = root / "data" / "curated"
+    rep_dir = reports_dir or (root / "reports")
+    kg_dir = root / "data" / "kg"
+    days: list[dict] = []
+    for rep in sorted(rep_dir.glob("*.md")):
+        if not DATE_RE.fullmatch(rep.stem):
+            continue
+        cur = curated_dir / f"{rep.stem}.json"
+        if not cur.is_file():
+            continue
+        days.append(evaluate_day(cur, rep, kg_dir / f"{rep.stem}.json"))
+    n = len(days)
+    summary = {
+        "days": n,
+        "format_pass_rate": round(sum(1 for d in days if d["format_ok"]) / n, 3) if n else 0.0,
+        "avg_coverage": round(sum(d["coverage_rate"] for d in days) / n, 3) if n else 0.0,
+        "total_unknown_uids": sum(d["unknown_uids"] for d in days),
+        "total_url_mismatches": sum(d["url_mismatches"] for d in days),
+        "total_ungrounded_numbers": sum(d["ungrounded_numbers"] for d in days),
+        "total_duplicate_urls": sum(d["duplicate_urls"] for d in days),
+        "avg_chars": round(sum(d["char_count"] for d in days) / n) if n else 0,
+    }
+    return {"summary": summary, "days": days}
+
+
+def cmd_eval(args, _env) -> int:
+    root = Path(args.root).resolve()
+    rep_dir = Path(args.reports).resolve() if args.reports else None
+    result = evaluate_dir(root, rep_dir)
+    if args.baseline:
+        base = evaluate_dir(root, Path(args.baseline).resolve())
+        result["baseline"] = base["summary"]
+    if args.json_out:
+        print(json.dumps(result, ensure_ascii=False, indent=2))
+        return 0
+    s = result["summary"]
+    if not s["days"]:
+        print("找不到可配對評估的 data/curated/<date>.json 與 reports/<date>.md", file=sys.stderr)
+        return 1
+    print(f"Golden Eval（{s['days']} 天）：格式通過 {s['format_pass_rate']:.0%}｜平均覆蓋率 {s['avg_coverage']:.0%}"
+          f"｜未知 UID {s['total_unknown_uids']}｜錯誤連結 {s['total_url_mismatches']}"
+          f"｜待核對數字 {s['total_ungrounded_numbers']}｜重複連結 {s['total_duplicate_urls']}"
+          f"｜平均字數 {s['avg_chars']}")
+    if "baseline" in result:
+        b = result["baseline"]
+        print(f"對比基準（{b['days']} 天）：覆蓋率 {s['avg_coverage'] - b['avg_coverage']:+.1%}"
+              f"｜未知 UID {s['total_unknown_uids'] - b['total_unknown_uids']:+d}"
+              f"｜待核對數字 {s['total_ungrounded_numbers'] - b['total_ungrounded_numbers']:+d}")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description="newsletter-ops 開發工具", formatter_class=argparse.RawDescriptionHelpFormatter,
                                  epilog="設定與說明見檔頭，或 deploy/README.md「開發工具」")
@@ -740,9 +830,14 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("file", help="備份信的附件 feedback-YYYY-MM-DD.jsonl")
     p.add_argument("--to-local", action="store_true")
     p.add_argument("--root", default=str(REPO))
+    p = sub.add_parser("eval", help="對多日 golden curated／reports 執行量化回歸評估")
+    p.add_argument("--root", default=str(REPO), help="含 data/curated 與 reports 的根目錄")
+    p.add_argument("--reports", help="改評估指定目錄的報告（比較改寫成果用）")
+    p.add_argument("--baseline", help="對照組報告目錄，印出指標差異")
+    p.add_argument("--json", dest="json_out", action="store_true", help="輸出 JSON 格式")
     args = ap.parse_args(argv)
     handlers = {"snapshot": cmd_snapshot, "compare": cmd_compare, "outbox": cmd_outbox, "seed": cmd_seed,
-                "status": cmd_status, "restore-feedback": cmd_restore_feedback}
+                "status": cmd_status, "restore-feedback": cmd_restore_feedback, "eval": cmd_eval}
     try:
         return handlers[args.cmd](args, load_env())
     except DevError as exc:

@@ -20,9 +20,9 @@ from datetime import datetime
 from pathlib import Path
 
 from newsletter_llm import runner
-from newsletter_writer import kg, stories
-from newsletter_shared import ROOT, atomic, metrics, tz
+from newsletter_shared import ROOT, atomic, grounding, metrics, tz
 from newsletter_shared.report_data import parse_report, uids_of
+from newsletter_writer import kg, stories
 
 TOOLS = ["Read", "Write", "Edit"]  # claude 詞彙；透過沙盒化自訂 read_file／write_file 實作（不開放整組 Hermes file toolset）
 PROMPT_PATH = ROOT / "packages" / "writer" / "prompts" / "news-digest.md"
@@ -84,11 +84,32 @@ def coverage(root: Path, stamp: str) -> tuple[list[str], list[str], list[str]]:
             sorted(set(got) & optional))
 
 
+def check_grounding(root: Path, stamp: str) -> dict | None:
+    """若有當日 curated，檢查報告的 UID、外連網址與關鍵數字忠實度；缺檔回 None。"""
+    curated_path = root / "data" / "curated" / f"{stamp}.json"
+    report_path = root / "reports" / f"{stamp}.md"
+    if not curated_path.is_file() or not report_path.is_file():
+        return None
+    try:
+        curated = json.loads(curated_path.read_text(encoding="utf-8"))
+        kg_path = root / "data" / "kg" / f"{stamp}.json"
+        kg_bg = json.loads(kg_path.read_text(encoding="utf-8")) if kg_path.is_file() else None
+        return grounding.check_report(report_path.read_text(encoding="utf-8"), curated, kg_bg)
+    except (OSError, ValueError):
+        return None
+
+
 def report_check(root: Path, stamp: str) -> str | None:
-    """agent 的格式檢查（同 newsletter-report-check）：None 表示通過。"""
+    """agent 的格式與事實忠實度檢查（同 newsletter-report-check）：None 表示通過。"""
     if not (root / "reports" / f"{stamp}.md").exists():
         return f"找不到 reports/{stamp}.md"
-    return check_format(root, stamp)
+    if err := check_format(root, stamp):
+        return err
+    if res := check_grounding(root, stamp):
+        issues = [*res["errors"], *res["warnings"]]
+        if issues:
+            return "；".join(issues)
+    return None
 
 
 def read_file_tool(root: Path) -> dict:
@@ -185,6 +206,12 @@ def _log_coverage(root: Path, stamp: str) -> None:
         print(f"[writer] ! 報告漏掉 {len(missing)} 則 curated 項目（收不到回饋）：{', '.join(missing)}", file=sys.stderr)
     if unknown:
         print(f"[writer] ! 報告有 {len(unknown)} 個 curated 裡沒有的 uid：{', '.join(unknown)}", file=sys.stderr)
+    if gr := check_grounding(root, stamp):
+        metrics.record("grounding", unknown_uids=len(gr["unknown_uids"]),
+                       url_mismatches=len(gr["url_mismatches"]),
+                       ungrounded_numbers=len(gr["ungrounded_numbers"]))
+        for line in (*gr["errors"], *gr["warnings"]):
+            print(f"[writer] ! grounding：{line}", file=sys.stderr)
 
 
 def main(argv: list[str] | None = None) -> int:
