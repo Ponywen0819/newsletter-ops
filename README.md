@@ -14,9 +14,9 @@ monorepo，用 [Nx](https://nx.dev/) 管所有模組（不分語言）的任務�
 ```
 shared ◄── llm ◄─┬── collect
    ▲             ├── writer
-   │             ├── ask
-   │             └── web-server ◄┄┄ web-ui    web-ui 不 import 任何模組，只呼叫 web-server 的 API
-   └────── notify
+   │             └── ask
+   ├────── notify
+   └────── web-server ◄┄┄ web-ui    web-ui 不 import 任何模組，只呼叫 web-server 的 API
 
 worker ──▶ shared、collect、writer、ask、notify  apps/：網頁以外的常駐服務；沒有任何成員依賴它
 ```
@@ -86,7 +86,7 @@ logs/<YYYY-MM>.log             排程執行紀錄
 
 ## 環境（uv）
 
-Python 版本與依賴由 [uv](https://docs.astral.sh/uv/) 管理：`.python-version` 固定直譯器（3.11，所有模組共用），每個模組的 `uv.lock` 鎖定它自己的依賴。
+Python 版本與依賴由 [uv](https://docs.astral.sh/uv/) 管理：`.python-version` 固定直譯器（3.14，配合 `hermes-agent` 的依賴要求，所有模組共用），每個模組的 `uv.lock` 鎖定它自己的依賴。
 安裝 uv 後不必自己建 venv，`uv run --project <模組>` 第一次執行會在該模組底下建 `.venv` 並裝好依賴；沒有該版本的 Python 時 uv 會自動下載。
 
 第一次 clone 之後（之後 lock 檔有變也一樣）：

@@ -95,7 +95,7 @@ npx nx run worker:start --port 9000      # 參數直接接在後面
 
 沒有登入，靠網路隔離：compose 不 publish 這個 port，`be` 網路只有 `worker` 與 `web`（web 的 `/ops` 只有區網入口開得到）；systemd 版綁 `127.0.0.1`（見 [deploy/README.md](../../deploy/README.md)）。
 輸出進 `logs/<YYYY-MM>.log`（月份以開始時間為準），服務自己的訊息印 stdout；失敗時附上這次 log 的最後 20 行。
-SIGTERM：轉給執行中的那一步、等它結束、紀錄記成 143，然後離開；被打斷的那天下次啟動會補跑。
+SIGTERM：轉給執行中的那一步、等它結束、紀錄記成 143，然後離開；exit 143 屬不自動重跑，需要補跑時用 `POST /run`。
 
 **手動的工作**：`POST /job?kind=` 跑每日流程以外的工作，web 的維運頁（`/ops`）也是呼叫這兩個介面：
 

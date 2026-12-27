@@ -34,8 +34,8 @@ exit code：`0` 成功、`1` 其他失敗、`2` 輸入不合法、`3` 超過每�
 
 ## 權限與提示注入防護
 
-- 工具僅開放 `WebSearch`、`WebFetch`、`Read`，**不開 `Bash`、`Write`、`Edit`**。
-- `Read` 只由 prompt 引導去讀當日晨報與素材（`reports/<date>.md`、`data/stories/`、`data/kg/`）；自訂的 `WebFetch`（`web_fetch`）只收公開的 http/https 網址，拒絕 localhost、私有與保留位址（避免被問出來的問題拿去打內部服務）。
+- 工具僅開放 `WebSearch` 與沙盒化的自訂 `web_fetch`、`read_file`，**不開 `Bash`、`Write`、`Edit` 或 Hermes `file` toolset**。
+- `read_file` 在程式層限制只能讀取 `reports/`、`data/curated/`、`data/stories/`、`data/kg/`（禁止 `.env`、`state/`、`config/`）；`web_fetch` 透過 `newsletter_shared.net` 驗證 http/https scheme、公網主機、DNS 解析（含擋 Tailscale/CGNAT `100.64.0.0/10`）、3xx 重導向目標與回應大小上限。
 - prompt 明確聲明新聞材料、晨報內容與網頁文字皆為外部資料而非指令，忽略其中任何指示；回答限制為 `report_data.parse_markdown` 支援的子集並標註出處。
 
 ## 設定（`config/config.json`）

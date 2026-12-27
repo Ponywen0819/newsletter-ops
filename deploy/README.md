@@ -312,7 +312,7 @@ NEWSLETTER_PROD_SSH=me@home-host      # 正式機；用 ~/.ssh/config 的別名�
 
 ```bash
 git clone https://github.com/Ponywen0819/newsletter-ops.git ~/newsletter-ops
-cd ~/newsletter-ops && for p in apps/worker apps/web-server; do uv sync --locked --project $p; done   # 建各自的 .venv、裝專案依賴；hermes-agent 與 ddgs 另經 git 裝（見 [llm/README.md](../packages/llm/README.md)「依賴」）；沒有 Python 3.11 時 uv 會自己下載
+cd ~/newsletter-ops && for p in apps/worker apps/web-server; do uv sync --locked --project $p; done   # 建各自的 .venv、裝專案依賴；hermes-agent 與 ddgs 另經 git 裝（見 [llm/README.md](../packages/llm/README.md)「依賴」）；沒有 Python 3.14 時 uv 會自己下載
 (cd apps/web-ui && npm ci && npm run build)          # 建置網頁前端到 apps/web-ui/dist；沒做的話 web service 的頁面都回 503
 uv run --project apps/worker newsletter-collect --list-sources                 # 不連網，確認設定可用
 ```
