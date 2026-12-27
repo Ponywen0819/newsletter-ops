@@ -1,9 +1,10 @@
 import { API_CACHE } from './cacheName'
 import { check } from './connectivity'
 import type {
+  AskEvent,
+  AskRequest,
+  AsksPayload,
   AuthHealth,
-  AuthResult,
-  AuthStatus,
   FeedbackStats,
   FeedbackTarget,
   KgEntities,
@@ -19,7 +20,6 @@ import type {
   ReportSummary,
   RunStep,
   SearchResult,
-  Session,
   TodayPayload,
 } from './types'
 
@@ -45,18 +45,22 @@ export class AuthExpiredError extends Error {
 async function request<T>(path: string, body?: unknown): Promise<T> {
   const init: RequestInit =
     body === undefined
-      ? {}
-      : { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }
+      ? { redirect: 'manual' }
+      : { method: 'POST', redirect: 'manual', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }
   const res = await fetch(path, init)
+  if (res.type === 'opaqueredirect') throw new AuthExpiredError()
   let data: unknown = null
+  let parsed = false
   try {
     data = await res.json()
+    parsed = true
   } catch {
   }
   if (!res.ok) {
     const error = (data as { error?: unknown } | null)?.error
     throw new ApiError(res.status, typeof error === 'string' ? error : `HTTP ${res.status}`)
   }
+  if (!parsed) throw new Error('伺服器回應格式錯誤')
   return data as T
 }
 
@@ -76,9 +80,70 @@ async function cachedRead<T>(path: string): Promise<T> {
 
 const feedback = (uid: string, mark: Mark) => request<{ uid: string; mark: Mark }>('/api/feedback', { uid, mark })
 
+function parseSseBlock(raw: string): AskEvent | null {
+  const dataLines: string[] = []
+  for (const line of raw.split(/\r?\n/)) {
+    if (line.startsWith('data:')) {
+      dataLines.push(line.startsWith('data: ') ? line.slice(6) : line.slice(5))
+    }
+  }
+  if (!dataLines.length) return null
+  try {
+    return JSON.parse(dataLines.join('\n')) as AskEvent
+  } catch {
+    return null
+  }
+}
+
+/** POST /api/ask：SSE 串流，不走離線快取。非 2xx 丟 ApiError。 */
+async function askStream(body: AskRequest, onEvent: (event: AskEvent) => void, signal?: AbortSignal): Promise<void> {
+  const res = await fetch('/api/ask', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+    signal,
+  })
+  if (!res.ok) {
+    let data: unknown = null
+    try {
+      data = await res.json()
+    } catch {
+      // ignore non-JSON error body
+    }
+    const error = (data as { error?: unknown } | null)?.error
+    throw new ApiError(res.status, typeof error === 'string' ? error : `HTTP ${res.status}`)
+  }
+  if (!res.body) return
+  const reader = res.body.getReader()
+  const decoder = new TextDecoder()
+  let buffer = ''
+  try {
+    for (;;) {
+      const { value, done } = await reader.read()
+      if (done) break
+      buffer += decoder.decode(value, { stream: true })
+      const parts = buffer.split(/\r?\n\r?\n/)
+      buffer = parts.pop() ?? ''
+      for (const part of parts) {
+        const event = parseSseBlock(part)
+        if (event) onEvent(event)
+      }
+    }
+    buffer += decoder.decode()
+    if (buffer.trim()) {
+      for (const part of buffer.split(/\r?\n\r?\n/)) {
+        const event = parseSseBlock(part)
+        if (event) onEvent(event)
+      }
+    }
+  } finally {
+    void reader.cancel().catch(() => {})
+    reader.releaseLock()
+  }
+}
+
 export const api = {
-  session: () => request<Session>('/api/session'),
-  /** 不在 auth 底下：/api/auth* 只限本機，這個給所有人看（橫幅用） */
+  /** LLM 端點健康：worker 每天探測、寫進 state/auth_health.json；不含探測細節 */
   authHealth: () => request<AuthHealth>('/api/auth-health'),
   today: () => cachedRead<TodayPayload>('/api/today'),
   reports: () => cachedRead<{ reports: ReportSummary[] }>('/api/reports').then((r) => r.reports),
@@ -104,18 +169,18 @@ export const api = {
     const saved = results.flatMap((r) => (r.status === 'fulfilled' ? [r.value] : []))
     return { saved, failed: saved.length < uids.length }
   },
-  auth: {
-    status: () => request<AuthStatus>('/api/auth'),
-    saveToken: (token: string) => request<AuthResult>('/api/auth/token', { token }),
-    test: () => request<AuthResult>('/api/auth/test', {}),
-    revoke: () => request<AuthResult>('/api/auth/revoke', {}),
-  },
-  /** /ops 維運：和 /api/auth* 一樣只限本機（入口閘門擋），不進離線副本 */
+  /** 晨報追問：不走離線快取 */
+  askStream,
+  asks: (date: string) => request<AsksPayload>(`/api/asks?date=${encodeURIComponent(date)}`),
+  /** /ops 維運：不進離線副本 */
   ops: {
     status: () => request<OpsStatus>('/api/ops'),
     /** 轉給 worker 立刻開始；from 只有 run 用。worker 正在跑時 409 */
     request: (kind: OpsKind, from?: RunStep) =>
       request<{ started_at: string; id: string }>('/api/ops/request', from ? { kind, from } : { kind }),
+    /** 切換 worker 的執行期排程開關或修改時間（daily／rounds／daily_at／rounds_at）。測試區 403 */
+    schedule: (patch: Partial<{ daily: boolean; rounds: boolean; daily_at: string | null; rounds_at: string[] | null }>) =>
+      request<{ switches: { daily: boolean; rounds: boolean }; run_at?: string; rounds?: string[] }>('/api/ops/schedule', patch),
     metrics: (days: number, all: boolean) => request<MetricsPayload>(`/api/ops/metrics?days=${days}${all ? '&all=1' : ''}`),
     config: () => request<OpsConfig>('/api/ops/config'),
   },

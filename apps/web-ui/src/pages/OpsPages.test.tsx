@@ -30,8 +30,8 @@ const status = (over: Partial<OpsStatus> = {}): OpsStatus => ({
   ...over,
 })
 
-function open(path: string, routes: Parameters<typeof mockFetch>[0], local = true) {
-  const net = mockFetch({ 'GET /api/session': () => ({ json: { local } }), ...routes })
+function open(path: string, routes: Parameters<typeof mockFetch>[0]) {
+  const net = mockFetch(routes)
   render(
     <MemoryRouter initialEntries={[path]}>
       <App />
@@ -45,13 +45,6 @@ const opsCalls = (net: ReturnType<typeof mockFetch>) => net.calls.filter((c) => 
 afterEach(() => vi.restoreAllMocks())
 
 describe('/ops', () => {
-  it('非本機：找不到頁面、沒有導覽連結、不碰 /api/ops', async () => {
-    const net = open('/ops', {}, false)
-    expect(await screen.findByRole('heading', { name: '找不到頁面' })).toBeInTheDocument()
-    expect(screen.queryByRole('link', { name: '維運' })).toBeNull()
-    expect(opsCalls(net)).toEqual([])
-  })
-
   it('分頁在背景時不問狀態；回到前景馬上問一次', async () => {
     const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden')
     const net = open('/ops', { 'GET /api/ops': () => ({ json: status() }) })
@@ -72,13 +65,13 @@ describe('/ops', () => {
     expect(await screen.findByText('運作中')).toBeInTheDocument()
     expect(screen.getByRole('link', { name: '維運' })).toBeInTheDocument()
     expect(document.title).toBe('維運')
-    expect(screen.getByText(/在「撰寫報告」失敗（exit 5）：Claude 授權失效/)).toBeInTheDocument()
+    expect(screen.getByText(/在「撰寫報告」失敗（exit 5）：LLM 端點驗證失敗/)).toBeInTheDocument()
     const select = screen.getByLabelText('從哪一步開始')
     expect(select).toHaveValue('write')
 
     const confirm = vi.spyOn(window, 'confirm').mockReturnValue(true)
     await userEvent.click(screen.getByRole('button', { name: '執行每日流程' }))
-    expect(confirm.mock.calls[0]![0]).toContain('會用到 Claude 訂閱額度')
+    expect(confirm.mock.calls[0]![0]).toContain('會用到本地模型')
     expect(await screen.findByText('已開始')).toBeInTheDocument()
     expect(opsCalls(net).find((c) => c.method === 'POST')!.body).toEqual({ kind: 'run', from: 'write' })
 

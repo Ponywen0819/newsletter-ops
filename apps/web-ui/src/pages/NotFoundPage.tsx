@@ -1,5 +1,5 @@
 import { Link } from 'react-router-dom'
-import { Notice } from '../components/Notice'
+import { Notice } from '@ponywen0819/ui-kit'
 
 export function NotFoundPage() {
   return (

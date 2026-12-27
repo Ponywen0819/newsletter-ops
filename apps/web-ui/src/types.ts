@@ -1,4 +1,4 @@
-// 後端 JSON 的型別。結構定義在 shared 的 report_data.py（晨報）、auth_store.py（授權狀態）與 apps/web-server 的 server.py（API）。
+// 後端 JSON 的型別。結構定義在 shared 的 report_data.py（晨報）與 apps/web-server 的 server.py（API）。
 
 export type Mark = '+' | '-' | ''
 
@@ -100,10 +100,33 @@ export interface StatRow {
   neg: number
 }
 
+export interface SourceHealthRow {
+  name: string
+  status: 'failing' | 'degraded' | 'silent' | 'low_snr' | 'healthy'
+  runs: number
+  fetched: number
+  curated: number
+  dropped: number
+  errors: number
+  consecutive_errors: number
+  last_error: string
+  curated_rate: number
+  pos: number
+  neg: number
+  approval_rate: number | null
+}
+
+export interface InterestDrift {
+  suggest_boost: { term: string; pos: number; neg: number; rate: number }[]
+  noisy_keywords: { keyword: string; pos: number; neg: number; rate: number }[]
+}
+
 /** GET /api/feedback-stats：依來源／主題／關鍵字的正負面則數，則數多的在前 */
 export interface FeedbackStats {
   total: number
   groups: { source: StatRow[]; topic: StatRow[]; keyword: StatRow[] }
+  drift?: InterestDrift
+  source_health?: SourceHealthRow[]
 }
 
 /** GET /api/search?q=：含 q 的行（純文字），新到舊；超過上限時 truncated */
@@ -113,34 +136,13 @@ export interface SearchResult {
   truncated: boolean
 }
 
-export interface Session {
-  /** 這個請求是不是從本機來（經 Tunnel 進來的不算）；只有本機能看到「Claude 授權」 */
-  local: boolean
-}
-
-export type AuthStatus =
-  | { state: 'missing' }
-  | {
-      state: 'ok' | 'expiring' | 'expired'
-      /** token 的尾 4 碼；完整的 token 不會回傳 */
-      tail: string
-      saved_at: string
-      expires_at: string
-      days_left: number
-    }
-
-/** 最近一次驗證的結果（GET /api/auth-health，所有人都讀得到，所以不含驗證訊息） */
+/** LLM 端點健康：worker 每天探測一次、結果寫進 state/auth_health.json（GET /api/auth-health，不含探測細節） */
 export interface AuthHealth {
   /** state 的意思見 apps/web-server/README.md */
   state: 'ok' | 'expiring' | 'missing' | 'invalid' | 'unknown'
   kind: string
-  /** 最近一次驗證的時間（ISO）；還沒驗證過是 null */
+  /** 最近一次探測的時間（ISO）；還沒探測過是 null */
   checked_at: string | null
-}
-
-export interface AuthResult {
-  message: string
-  status: AuthStatus
 }
 
 // ---- 知識圖譜（apps/web-server 的 kg.py；事件狀態的規則在 shared 的 kg_store.py）----
@@ -232,7 +234,7 @@ export interface KgEntities {
   entities: (KgEntityRef & { count: number; last: string })[]
 }
 
-/* ---------- /ops 維運（只限本機） ---------- */
+/* ---------- /ops 維運 ---------- */
 
 export type OpsKind = 'run' | 'kg-rebuild' | 'sources-check' | 'rewrite' | 'round' // rewrite：測試區由 devtools compare 發起；round：排程。頁面不提供這兩個的按鈕
 export type RunStep = 'collect' | 'write' | 'render' | 'send'
@@ -247,9 +249,17 @@ export interface OpsCurrent {
 export interface OpsWorker {
   online: boolean
   scheduled?: boolean
-  /** 每日執行時間 HH:MM */
+  /** 每日執行時間 HH:MM（有效值） */
   run_at?: string
-  /** 排程關閉時是 null */
+  /** 每日執行時間的環境變數預設 HH:MM；舊版 worker 沒有 */
+  run_at_default?: string
+  /** 白天累積時間（有效值 HH:MM 清單） */
+  rounds?: string[]
+  /** 白天累積時間的環境變數預設；舊版 worker 沒有 */
+  rounds_default?: string[]
+  /** 執行期排程開關（state/schedule.json）；舊版 worker 沒有 */
+  switches?: { daily: boolean; rounds: boolean }
+  /** 排程或 daily 開關關閉時是 null */
   next_run_at?: string | null
   state?: 'idle' | 'running'
   current?: OpsCurrent | null
@@ -317,4 +327,40 @@ export interface OpsConfig {
   config: Record<string, unknown> | null
   sources: SourceFile[]
   interests: string | null
+}
+
+/* ---------- 晨報追問（POST /api/ask、GET /api/asks） ---------- */
+
+export type AskErrorKind = 'invalid' | 'limit' | 'auth' | 'quota' | 'timeout' | 'failed'
+
+export interface AskRequest {
+  question: string
+  quote?: string
+  uids?: string[]
+  date?: string
+}
+
+export type AskEvent =
+  | { type: 'start'; id: string }
+  | { type: 'status'; text: string }
+  | { type: 'text'; text: string }
+  | { type: 'done'; id: string; answer: string; blocks: Block[]; sources: Report['sources'] }
+  | { type: 'error'; kind: AskErrorKind; message: string }
+
+export interface AskRecord {
+  id: string
+  at: string
+  question: string
+  quote?: string
+  uids?: string[]
+  status: 'ok' | 'error'
+  kind?: AskErrorKind
+  answer: string
+  blocks: Block[]
+  sources: Report['sources']
+}
+
+export interface AsksPayload {
+  date: string
+  asks: AskRecord[]
 }

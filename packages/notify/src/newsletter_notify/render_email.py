@@ -15,10 +15,10 @@ import json
 import os
 import re
 import sys
-from urllib.parse import quote
+from pathlib import Path
+from urllib.parse import quote, urlsplit
 
-from newsletter_shared import metrics
-from newsletter_shared import ROOT, today
+from newsletter_shared import ROOT, atomic, metrics, today
 from newsletter_shared.report_data import parse_report
 
 BASE_URL_ENV = "NEWSLETTER_BASE_URL"
@@ -177,28 +177,42 @@ def render(markdown: str, base_url: str = "") -> tuple[str, str, str]:
     return render_report(parse_report(markdown), base_url)
 
 
+def _valid_base_url(url: str) -> bool:
+    if not url or any(ch.isspace() for ch in url):
+        return False
+    parts = urlsplit(url)
+    return parts.scheme in ("http", "https") and bool(parts.netloc) and not parts.query and not parts.fragment
+
+
 def main(argv: list[str] | None = None) -> int:
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(encoding="utf-8")
     argv = sys.argv[1:] if argv is None else argv
     stamp = argv[0] if argv else today()
-    src = ROOT / "reports" / f"{stamp}.md"
+    reports_dir = (ROOT / "reports").resolve()
+    src = (reports_dir / f"{stamp}.md").resolve()
+    if Path(stamp).name != stamp or not src.is_relative_to(reports_dir):
+        print(f"不合法的報告名稱：{stamp}", file=sys.stderr)
+        return 1
     if not src.exists():
         print(f"找不到 {src}，先跑 news-digest 寫報告", file=sys.stderr)
         return 1
     base_url = os.environ.get(BASE_URL_ENV, "").strip().rstrip("/")
-    if base_url and not re.match(r"https?://[^\s/]", base_url):
-        print(f"{BASE_URL_ENV} 要以 http:// 或 https:// 開頭，收到「{base_url}」；這次不加回饋按鈕", file=sys.stderr)
+    if base_url and not _valid_base_url(base_url):
+        print(f"{BASE_URL_ENV} 要是合法的 http(s) 網址（不可含空白或查詢字串），收到「{base_url}」；這次不加回饋按鈕", file=sys.stderr)
         base_url = ""
     try:
         with metrics.timed("render") as m:
             report = parse_report(src.read_text(encoding="utf-8"))
             page, subject, headline = render_report(report, base_url)
+            plain_text = render_text(report, base_url)
             m.update(html_bytes=len(page.encode()))
     except ValueError as exc:
         print(f"{src.name} 格式不符：{exc}", file=sys.stderr)
         return 1
     out, text_out = src.with_suffix(".html"), src.with_suffix(".txt")
-    out.write_text(page, encoding="utf-8")
-    text_out.write_text(render_text(report, base_url), encoding="utf-8")
+    atomic.write_text(out, page)
+    atomic.write_text(text_out, plain_text)
     print(json.dumps({"subject": f"每日晨間簡報 {stamp.replace('-', '/')} — {subject}",
                       "headline": headline, "html_path": str(out), "text_path": str(text_out)}, ensure_ascii=False))
     return 0

@@ -2,11 +2,9 @@ import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import { NavLink, useSearchParams } from 'react-router-dom'
 import { api } from '../api'
 import { EXTERNAL } from '../components/Inline'
-import { Loading } from '../components/Notice'
+import { Loading } from '@ponywen0819/ui-kit'
 import { useDocumentTitle, useFetch } from '../hooks'
-import { useSession } from '../session'
 import type { MetricsRun, OpsJob, OpsKind, OpsStatus, RunStep, SourceFile } from '../types'
-import { NotFoundPage } from './NotFoundPage'
 
 const STEPS: RunStep[] = ['collect', 'write', 'render', 'send']
 const STEP_LABEL: Record<RunStep, string> = { collect: '蒐集新聞', write: '撰寫報告', render: '排版', send: '寄信' }
@@ -26,9 +24,9 @@ const TRIGGER_LABEL: Record<string, string> = {
 }
 // 與 apps/worker 的 EXIT_HINT 同義
 const EXIT_HINT: Record<number, string> = {
-  2: '環境問題（例如沒有 OAuth token）',
-  5: 'Claude 授權失效，到「Claude 授權」重新貼上 token',
-  6: '訂閱額度用完，等額度恢復',
+  2: '環境問題（hermes-agent 沒裝或端點沒設定）',
+  5: 'LLM 端點驗證失敗：檢查 NEWSLETTER_LLM_API_KEY 與端點設定（見 deploy/newsletter.env.example）',
+  6: '模型伺服器限速／過載：稍後自動再跑',
   75: '已有另一條在跑，這次沒有執行',
   124: '超過時限被停掉',
   143: '被停止（worker 重啟或關機）',
@@ -61,12 +59,8 @@ function OpsNav() {
   )
 }
 
-/** /ops* 只服務本機：入口閘門在 Tunnel 那一側回 404，這裡也不畫出來（同 /auth）。 */
-function LocalOnly({ title, children }: { title: string; children: ReactNode }) {
-  const session = useSession()
+function OpsShell({ title, children }: { title: string; children: ReactNode }) {
   useDocumentTitle(title)
-  if (!session) return <Loading />
-  if (!session.local) return <NotFoundPage />
   return (
     <>
       <h1>{title}</h1>
@@ -90,6 +84,7 @@ function useOpsStatus() {
   const load = useRef<() => void>(() => {})
   useEffect(() => {
     let live = true
+    let seq = 0
     let timer = 0
     const next = (busy: boolean) => {
       window.clearTimeout(timer)
@@ -98,15 +93,16 @@ function useOpsStatus() {
     function run() {
       window.clearTimeout(timer)
       if (document.visibilityState === 'hidden') return // 回到前景時由 visibilitychange 接著問
+      const req = ++seq
       api.ops.status().then(
         (s) => {
-          if (!live) return
+          if (!live || req !== seq) return
           setStatus(s)
           setError(undefined)
           next(isBusy(s))
         },
         (e: unknown) => {
-          if (!live) return
+          if (!live || req !== seq) return
           setError(e instanceof Error ? e : new Error(String(e)))
           next(false)
         },
@@ -139,7 +135,13 @@ function WorkerView({ status }: { status: OpsStatus }) {
       {worker.online && (
         <>
           <dt>每日執行</dt>
-          <dd>{worker.scheduled ? `${worker.run_at}（下次 ${when(worker.next_run_at)}）` : '排程關閉（測試區），只接受手動執行'}</dd>
+          <dd>
+            {!worker.scheduled
+              ? '排程關閉（測試區），只接受手動執行'
+              : worker.switches && !worker.switches.daily
+                ? '已暫停'
+                : `${worker.run_at}（下次 ${when(worker.next_run_at)}）`}
+          </dd>
           <dt>目前</dt>
           <dd>
             {current
@@ -210,10 +212,171 @@ function JobView({ status }: { status: OpsStatus }) {
 
 type Message = { kind: 'ok' | 'err'; text: string }
 
+const HHMM_RE = /^(?:[01]\d|2[0-3]):[0-5]\d$/
+const MAX_ROUNDS = 12
+
+function parseRoundsInput(raw: string): string[] | null {
+  const parts = raw
+    .split(/[,，\s]+/)
+    .map((s) => s.trim())
+    .filter(Boolean)
+  if (parts.length === 0 || !parts.every((p) => HHMM_RE.test(p))) return null
+  const unique = Array.from(new Set(parts)).toSorted()
+  return unique.length <= MAX_ROUNDS ? unique : null
+}
+
+function sameList(a: string[] | undefined, b: string[] | undefined): boolean {
+  return !!a && !!b && a.length === b.length && a.every((v, i) => v === b[i])
+}
+
+function ScheduleSwitches({
+  status,
+  disabled,
+  onToggle,
+  onSaveTime,
+}: {
+  status: OpsStatus
+  disabled: boolean
+  onToggle: (key: 'daily' | 'rounds', next: boolean) => void
+  onSaveTime: (patch: { daily_at: string | null } | { rounds_at: string[] | null }) => Promise<boolean>
+}) {
+  const [editing, setEditing] = useState<'daily' | 'rounds' | null>(null)
+  const [draft, setDraft] = useState('')
+  const [draftErr, setDraftErr] = useState<string>()
+
+  const { worker } = status
+  if (!worker.online || !worker.scheduled || !worker.switches) return null
+  const { switches } = worker
+  const roundsText = worker.rounds?.length ? worker.rounds.join('、') : '未設定'
+  const dailyOverridden = worker.run_at_default !== undefined && worker.run_at !== worker.run_at_default
+  const roundsOverridden = worker.rounds_default !== undefined && !sameList(worker.rounds, worker.rounds_default)
+
+  function openEdit(target: 'daily' | 'rounds') {
+    setEditing(target)
+    setDraft(target === 'daily' ? (worker.run_at ?? '') : (worker.rounds ?? []).join(', '))
+    setDraftErr(undefined)
+  }
+
+  async function submitEdit() {
+    if (editing === 'daily') {
+      if (!HHMM_RE.test(draft)) {
+        setDraftErr('時間格式須為 HH:MM（00:00~23:59）')
+        return
+      }
+      setDraftErr(undefined)
+      if (await onSaveTime({ daily_at: draft })) setEditing(null)
+    } else if (editing === 'rounds') {
+      const parsed = parseRoundsInput(draft)
+      if (!parsed) {
+        setDraftErr(`請輸入 1~${MAX_ROUNDS} 個 HH:MM 時間（00:00~23:59），以逗號分隔`)
+        return
+      }
+      setDraftErr(undefined)
+      if (await onSaveTime({ rounds_at: parsed })) setEditing(null)
+    }
+  }
+
+  return (
+    <ul className="ops-switches">
+      <li>
+        <div className="ops-switch-row">
+          <label className="ops-switch">
+            <input
+              type="checkbox"
+              role="switch"
+              checked={switches.daily}
+              disabled={disabled}
+              onChange={() => onToggle('daily', !switches.daily)}
+            />
+            <span>每日晨報（{worker.run_at}）</span>
+          </label>
+          <span className="ops-hint">蒐集 → 寫報告 → 寄信</span>
+          {dailyOverridden && <span className="ops-hint">預設 {worker.run_at_default}</span>}
+          <button type="button" className="ops-btn ops-btn-sm" disabled={disabled} onClick={() => openEdit('daily')}>
+            修改每日晨報時間
+          </button>
+          {dailyOverridden && (
+            <button
+              type="button"
+              className="ops-btn ops-btn-sm"
+              disabled={disabled}
+              onClick={() => void onSaveTime({ daily_at: null })}
+            >
+              每日晨報恢復預設
+            </button>
+          )}
+        </div>
+        {editing === 'daily' && (
+          <div className="ops-time-edit">
+            <div className="ops-row">
+              <label htmlFor="ops-daily-at">每日晨報時間</label>
+              <input id="ops-daily-at" type="time" value={draft} disabled={disabled} onChange={(ev) => setDraft(ev.target.value)} />
+              <button type="button" className="ops-btn ops-btn-sm ops-primary" disabled={disabled} onClick={() => void submitEdit()}>
+                儲存
+              </button>
+              <button type="button" className="ops-btn ops-btn-sm" disabled={disabled} onClick={() => setEditing(null)}>
+                取消
+              </button>
+            </div>
+            {draftErr && <p className="ops-msg ops-err">{draftErr}</p>}
+            <p className="ops-note">改到今天已過的時間，今天不會補跑。</p>
+          </div>
+        )}
+      </li>
+      <li>
+        <div className="ops-switch-row">
+          <label className="ops-switch">
+            <input
+              type="checkbox"
+              role="switch"
+              checked={switches.rounds}
+              disabled={disabled}
+              onChange={() => onToggle('rounds', !switches.rounds)}
+            />
+            <span>白天累積（{roundsText}）</span>
+          </label>
+          <span className="ops-hint">抓新聞進候選池</span>
+          {roundsOverridden && <span className="ops-hint">預設 {worker.rounds_default!.join('、')}</span>}
+          <button type="button" className="ops-btn ops-btn-sm" disabled={disabled} onClick={() => openEdit('rounds')}>
+            修改白天累積時間
+          </button>
+          {roundsOverridden && (
+            <button
+              type="button"
+              className="ops-btn ops-btn-sm"
+              disabled={disabled}
+              onClick={() => void onSaveTime({ rounds_at: null })}
+            >
+              白天累積恢復預設
+            </button>
+          )}
+        </div>
+        {editing === 'rounds' && (
+          <div className="ops-time-edit">
+            <div className="ops-row">
+              <label htmlFor="ops-rounds-at">白天累積時間</label>
+              <input id="ops-rounds-at" type="text" value={draft} disabled={disabled} onChange={(ev) => setDraft(ev.target.value)} />
+              <button type="button" className="ops-btn ops-btn-sm ops-primary" disabled={disabled} onClick={() => void submitEdit()}>
+                儲存
+              </button>
+              <button type="button" className="ops-btn ops-btn-sm" disabled={disabled} onClick={() => setEditing(null)}>
+                取消
+              </button>
+            </div>
+            {draftErr && <p className="ops-msg ops-err">{draftErr}</p>}
+            <p className="ops-note">改到今天已過的時間，今天不會補跑。</p>
+          </div>
+        )}
+      </li>
+    </ul>
+  )
+}
+
 function OpsPanel() {
   const { status, error, refresh, busy } = useOpsStatus()
   const [chosen, setChosen] = useState<RunStep>()
   const [sending, setSending] = useState(false)
+  const [toggling, setToggling] = useState(false)
   const [message, setMessage] = useState<Message>()
   if (!status) return error ? <p className="ops-msg ops-err">{error.message}</p> : <Loading />
 
@@ -221,6 +384,39 @@ function OpsPanel() {
   const suggested = last && last.exit_code ? resumeFrom(last.step) : 'collect'
   const from = chosen ?? suggested
   const blocked = sending || busy || !status.worker.online
+
+  async function toggleSchedule(key: 'daily' | 'rounds', next: boolean) {
+    if (!next) {
+      const label = key === 'daily' ? '每日晨報' : '白天累積'
+      const text = `暫停「${label}」排程？\n\n關掉後不會自動跑；重新打開時今天已過的時間不補跑，要補請用下面的「執行每日流程」。`
+      if (!window.confirm(text)) return
+    }
+    setToggling(true)
+    setMessage(undefined)
+    try {
+      await api.ops.schedule({ [key]: next })
+      refresh()
+    } catch (err) {
+      setMessage({ kind: 'err', text: (err instanceof Error && err.message) || '切換失敗，請重試' })
+    } finally {
+      setToggling(false)
+    }
+  }
+
+  async function saveScheduleTime(patch: { daily_at: string | null } | { rounds_at: string[] | null }): Promise<boolean> {
+    setToggling(true)
+    setMessage(undefined)
+    try {
+      await api.ops.schedule(patch)
+      refresh()
+      return true
+    } catch (err) {
+      setMessage({ kind: 'err', text: (err instanceof Error && err.message) || '修改時間失敗，請重試' })
+      return false
+    } finally {
+      setToggling(false)
+    }
+  }
 
   async function send(kind: OpsKind, confirmText: string, start?: RunStep) {
     if (!window.confirm(confirmText)) return
@@ -239,7 +435,7 @@ function OpsPanel() {
 
   const runConfirm =
     from === 'collect' || from === 'write'
-      ? `立刻跑每日流程（從「${STEP_LABEL[from]}」開始）？會用到 Claude 訂閱額度，完成後寄出 email。`
+      ? `立刻跑每日流程（從「${STEP_LABEL[from]}」開始）？會用到本地模型，完成後寄出 email。`
       : `立刻從「${STEP_LABEL[from]}」開始，用今天已經寫好的報告重新排版並寄出 email？`
 
   return (
@@ -247,6 +443,12 @@ function OpsPanel() {
       <section className="ops-section" aria-label="排程">
         <h2>排程</h2>
         <WorkerView status={status} />
+        <ScheduleSwitches
+          status={status}
+          disabled={toggling}
+          onToggle={(k, next) => void toggleSchedule(k, next)}
+          onSaveTime={saveScheduleTime}
+        />
       </section>
 
       <section className="ops-section" aria-label="上次每日流程">
@@ -279,11 +481,11 @@ function OpsPanel() {
               type="button"
               className="ops-btn"
               disabled={blocked}
-              onClick={() => void send('sources-check', '抓一次所有來源，看哪些來源壞了？（不寫任何檔案，也不用 Claude）')}
+              onClick={() => void send('sources-check', '抓一次所有來源，看哪些來源壞了？（不寫任何檔案，也不用模型）')}
             >
               試抓來源
             </button>
-            <span>抓一次所有來源，列出抓到幾則與失敗的來源。不寫檔、不用 Claude，約幾分鐘。</span>
+            <span>抓一次所有來源，列出抓到幾則與失敗的來源。不寫檔、不用模型，約幾分鐘。</span>
           </li>
           <li>
             <button
@@ -293,7 +495,7 @@ function OpsPanel() {
               onClick={() =>
                 void send(
                   'kg-rebuild',
-                  '清掉知識圖譜，依日期重跑全部的新聞資料？\n\n會用掉不少 Claude 訂閱額度、可能要跑很久，期間每日流程不會開始。你標的「事實有誤／確認可信」會保留。',
+                  '清掉知識圖譜，依日期重跑全部的新聞資料？\n\n會用掉不少模型額度、可能要跑很久，期間每日流程不會開始。你標的「事實有誤／確認可信」會保留。',
                 )
               }
             >
@@ -317,9 +519,9 @@ function OpsPanel() {
 
 export function OpsPage() {
   return (
-    <LocalOnly title="維運">
+    <OpsShell title="維運">
       <OpsPanel />
-    </LocalOnly>
+    </OpsShell>
   )
 }
 
@@ -448,7 +650,7 @@ function MetricsPanel() {
           ) : (
             <>
               <p className="ops-note">
-                共 {data.runs.length} 次，費用合計 {total.toFixed(2)} USD（只有透過 SDK 執行的步驟有費用：撰寫、搜尋、知識圖譜）。訂閱額度不是照這個金額扣，只是參考用量。
+                共 {data.runs.length} 次，費用合計 {total.toFixed(2)} USD（只有會呼叫模型的步驟有費用：撰寫、搜尋、知識圖譜）。本地端沒有計費，這個金額只是估算用量。
               </p>
               <MetricsTable runs={data.runs} showLabel={data.all} />
             </>
@@ -461,9 +663,9 @@ function MetricsPanel() {
 
 export function OpsMetricsPage() {
   return (
-    <LocalOnly title="執行紀錄">
+    <OpsShell title="執行紀錄">
       <MetricsPanel />
-    </LocalOnly>
+    </OpsShell>
   )
 }
 
@@ -566,8 +768,8 @@ function ConfigPanel() {
 
 export function OpsConfigPage() {
   return (
-    <LocalOnly title="設定">
+    <OpsShell title="設定">
       <ConfigPanel />
-    </LocalOnly>
+    </OpsShell>
   )
 }

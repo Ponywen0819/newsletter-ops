@@ -1,48 +1,4 @@
-/* /reports 歷史列表 */
-.reports {
-  list-style: none;
-  margin: 16px 0 0;
-  padding: 0;
-}
-/*
- * 每一列整列是一個連結（日期＋頭條）：手指點標題也進得去，列與列之間沒有點不到的空白。
- * 手機（預設）：日期一行、標題一行。原本兩者接在同一行，標題一長，換行點就落在日期後面的半行，
- * 標題第二行又退回最左邊，很難讀。欄寬用 minmax(0, 1fr)：不讓一長串不能斷的標題把欄撐得比卡片寬。
- */
-.reports li {
-  border-bottom: 1px solid var(--rule);
-  font-size: var(--fs-list);
-  line-height: var(--lh-body);
-}
-.reports li:not(:has(> a)) {
-  padding: 10px 0; /* 空列表的提示 */
-}
-.reports a {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr);
-  padding: 10px 0;
-  color: inherit;
-}
-.reports a:hover {
-  background: var(--link-soft);
-}
-.reports-date {
-  color: var(--link);
-  font-weight: 600;
-}
-.reports-text {
-  color: var(--muted);
-  overflow-wrap: anywhere; /* 標題常有英文長字串／網址，在自己那一行內強制斷行 */
-}
-/* ≥768px：日期固定寬度欄、標題在右，兩者以文字基線對齊（一行標題時日期與標題在同一條線上） */
-@media (min-width: 768px) {
-  .reports a {
-    grid-template-columns: 8em minmax(0, 1fr);
-    align-items: baseline;
-  }
-}
-
-
+/* /reports 歷史列表：整列可點的列表（.ui-rows）與命中字的標示在 ui-kit；這裡只有左欄的搜尋框與統計連結 */
 /* 左欄的搜尋框與結果數 */
 .report-search {
   margin: 12px 0 0;
@@ -69,11 +25,6 @@
   margin: 16px 0 0;
   color: var(--muted);
   font-size: var(--fs-list);
-}
-.reports mark {
-  background: light-dark(#fde68a, #5c4a12);
-  color: var(--text); /* 命中的字在淡灰的內文裡：用 inherit 時灰字配黃底只有 3.9:1 */
-  border-radius: 2px;
 }
 .report-stats-link {
   display: flex;

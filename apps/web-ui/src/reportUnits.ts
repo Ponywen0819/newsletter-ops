@@ -1,4 +1,4 @@
-import type { Block, InlineNode, Report } from './types'
+import type { Block, InlineNode, ListItem, Report } from './types'
 
 type TitleBlock = Extract<Block, { type: 'title' }>
 type HeadingBlock = Extract<Block, { type: 'heading' }>
@@ -35,6 +35,55 @@ export interface Grouped {
 
 export function plainText(nodes: InlineNode[]): string {
   return nodes.map((n) => (n.type === 'text' || n.type === 'code' ? n.text : plainText(n.children))).join('')
+}
+
+/** 清單項目（含子項目）的純文字 */
+export function listItemPlainText(item: ListItem): string {
+  const head = plainText(item.inline)
+  if (!item.children?.length) return head
+  return [head, ...item.children.map(listItemPlainText)].filter(Boolean).join('\n')
+}
+
+/** 一個閱讀單位裡所有區塊的純文字 */
+export function blocksPlainText(blocks: Block[]): string {
+  const parts: string[] = []
+  for (const block of blocks) {
+    switch (block.type) {
+      case 'title':
+        parts.push(block.title)
+        break
+      case 'heading':
+      case 'callout':
+      case 'paragraph':
+        parts.push(plainText(block.inline))
+        break
+      case 'list':
+        for (const item of block.items) parts.push(listItemPlainText(item))
+        break
+      case 'mark':
+        break
+    }
+  }
+  return parts.filter(Boolean).join('\n')
+}
+
+function collectItemUids(items: ListItem[], out: Set<string>): void {
+  for (const item of items) {
+    if (item.uids) {
+      for (const uid of item.uids) out.add(uid)
+    }
+    if (item.children) collectItemUids(item.children, out)
+  }
+}
+
+/** 收集一組區塊裡的所有 uid（依出現順序去重） */
+export function collectBlockUids(blocks: Block[]): string[] {
+  const out = new Set<string>()
+  for (const block of blocks) {
+    if (block.type === 'list') collectItemUids(block.items, out)
+    else if (block.type === 'mark') out.add(block.uid)
+  }
+  return [...out]
 }
 
 /** 把 blocks 切成「分類組 → 閱讀單位」；每個區塊恰好出現一次。 */

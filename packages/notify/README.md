@@ -6,7 +6,7 @@
 ```
 src/newsletter_notify/
   render_email.py        email 層：報告結構 → inline-CSS HTML（reports/<date>.html）與純文字版（reports/<date>.txt）（newsletter-render）
-  send_email.py          寄信層：Gmail SMTP 寄出 email HTML，不依賴 Claude 的 Gmail connector（newsletter-send）
+  send_email.py          寄信層：Gmail SMTP 寄出 email HTML，純 SMTP、不經過模型（newsletter-send）
 ```
 
 ## 使用
@@ -41,7 +41,7 @@ email 的連結文字帶 emoji（「👍 有用／👎 沒用」；網頁上的�
 - 有設 `NEWSLETTER_BASE_URL` 時，信尾（HTML 與純文字版）也放網頁版這一天的連結（`/reports/<date>`）。
 - 沒設 `NEWSLETTER_BASE_URL`（本機測試）就不加按鈕與連結；格式不對會在 stderr 警告並不加。
 - 網址要是 Tunnel + Access 保護的那個網域：點連結時 Access 會先要求登入，掃描器看到的只是登入頁。
-- Docker 部署在 `.env` 設；systemd 部署在 `~/.config/newsletter-ops/env` 設（見 [deploy/README.md](../deploy/README.md)）。
+- Docker 部署在 `.env` 設；systemd 部署在 `~/.config/newsletter-ops/env` 設（見 [deploy/README.md](../../deploy/README.md)）。
 
 ## 測試
 

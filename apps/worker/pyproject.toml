@@ -9,6 +9,7 @@ dependencies = [
     "newsletter-shared",
     "newsletter-collect",
     "newsletter-writer",
+    "newsletter-ask",
     "newsletter-notify",
 ]
 
@@ -19,6 +20,7 @@ worker = "newsletter_worker.service:main"
 newsletter-shared = { path = "../../packages/shared", editable = true }
 newsletter-collect = { path = "../../packages/collect", editable = true }
 newsletter-writer = { path = "../../packages/writer", editable = true }
+newsletter-ask = { path = "../../packages/ask", editable = true }
 newsletter-notify = { path = "../../packages/notify", editable = true }
 
 [build-system]

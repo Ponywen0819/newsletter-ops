@@ -1,7 +1,7 @@
 # collect
 
 蒐集：抓取 → 整理 → 搜尋補 RSS 弱的主題 → 補原文 → 同一件事的別家報導，產出當日的 `data/curated/<date>.json`，寫報告的 [writer](../writer/README.md) 只讀這份檔。
-抓取與整理是純標準庫；只有搜尋經由 [llm](../llm/README.md) 用到 Claude。依賴 [shared](../shared/README.md)、llm，**不認得報告與 email**。
+抓取與整理是純標準庫；只有搜尋經由 [llm](../llm/README.md) 用到模型。依賴 [shared](../shared/README.md)、llm，**不認得報告與 email**。
 專案全貌見[根目錄 README](../../README.md)，已知問題見 [ISSUES.md](ISSUES.md)。
 
 ```
@@ -9,7 +9,7 @@ src/newsletter_collect/
   sources.py             來源載入層：掃 sources.d、驗證欄位、去重、處理停用
   fetch.py               抓取層：RSS 2.0 / Atom / arXiv API（零第三方依賴）
   curate.py              整理層：時間窗 → 跨日去重 → 近似標題合併 → 關鍵字+新鮮度評分
-  search.py              搜尋層：RSS 弱的主題交給 Claude 用 WebSearch 補，程式驗收後併進 curated
+  search.py              搜尋層：RSS 弱的主題由模型用 WebSearch 補，程式驗收後併進 curated
   enrich.py              補原文：最可能入選的項目抓原文存進 fulltext，writer 不必上網
   cluster.py             同一件事：留下別家的報導（coverage）、把講同一件事的收錄項目分成一組，給 writer 寫專題
   run.py                 入口 CLI（newsletter-collect）
@@ -21,7 +21,7 @@ src/newsletter_collect/
 
 ```bash
 uv run --project packages/collect newsletter-collect                  # 完整跑一次，寫 data/curated/<date>.json
-uv run --project packages/collect newsletter-collect --no-search      # 不用 LLM 搜尋（沒有 token 或離線測試時）
+uv run --project packages/collect newsletter-collect --no-search      # 不用 LLM 搜尋（端點沒設定或離線測試時）
 uv run --project packages/collect newsletter-collect --lookback 72    # 放寬時間窗到 72 小時
 uv run --project packages/collect newsletter-collect --dry-run        # 只測來源連通性，不寫任何檔
 uv run --project packages/collect newsletter-collect --list-sources   # 不連網，列出來源載入結果與停用項目
@@ -34,7 +34,7 @@ exit code：`0` 成功、`2` 來源設定有誤、`3` 一則都沒抓到（不�
 
 ## 搜尋補充
 
-RSS 弱的主題由 Claude 用 WebSearch 補，但**補哪些主題、收不收下都由程式決定**，LLM 只負責找：
+RSS 弱的主題由模型用 WebSearch 補，但**補哪些主題、收不收下都由程式決定**，LLM 只負責找：
 
 - **補哪些**：`config.json` 的 `search.always`（目前是 `world`，國際新聞沒有關鍵字可評分），加上 curate 後 0 則的主題（通常是來源抓取失敗）。
   其他主題不搜。
@@ -45,7 +45,7 @@ RSS 弱的主題由 Claude 用 WebSearch 補，但**補哪些主題、收不收�
   標成 `origin: "search"`、`source: "搜尋：<網域>"`，之後和 RSS 的項目一樣帶 mark、收得到回饋。
 - **稽核**：`data/search/<date>.json` 記下這次的缺口、搜過的 query、LLM 的原始回覆、收下的項目，以及退回的項目與原因。
   curated JSON 頂層的 `search` 是摘要（缺口、收下／退回則數、失敗原因）。
-- **失敗不擋流程**：沒有 token、額度用完、回覆格式不符都只警告，照常寫 curated JSON；writer 會在「本期備註」提。
+- **失敗不擋流程**：端點沒設定、額度用完、回覆格式不符都只警告，照常寫 curated JSON；writer 會在「本期備註」提。
   用量寫成 `stage: search` 的 metrics 紀錄（要開 debug），和寫報告的 `claude` 分開。
 
 ## 補原文
@@ -82,11 +82,11 @@ writer 不上網，判讀需要的原文由這裡先抓好，存在項目的 `fu
 配額按「則」算（一天被砍掉的常常上百則，很多是同一件事的不同角度）。補原文之後，`cluster.py` 把它們撿回來：
 
 - **去重併掉的別家報導**（curate 的 `_dupes`）直接當這則的 coverage，不用模型。
-- **Haiku 分組**（`stage: cluster`）：收錄項目與沒收錄的候選（`curate.pool`：時間窗內、沒看過、非 arXiv，**不論分數**，依 rank 前 `stories.pool` 則）
-  的標題與摘要開頭送給 Haiku，回三種組：收錄項目之間講同一件事的併成一組；候選裡講同一件事（或它的直接後續與各方反應）的當 coverage；
+- **模型分組**（`stage: cluster`）：收錄項目與沒收錄的候選（`curate.pool`：時間窗內、沒看過、非 arXiv，**不論分數**，依 rank 前 `stories.pool` 則）
+  的標題與摘要開頭送給模型，回三種組：收錄項目之間講同一件事的併成一組；候選裡講同一件事（或它的直接後續與各方反應）的當 coverage；
   候選裡至少 `stories.min_new` 家在報、卻一則都沒收錄的事件另成新的一組（最多 `stories.new_stories` 組），原文最長的那篇補進收錄（`origin: "cluster"`），其餘當 coverage。
   2026-11-20 的 Anthropic 上市有 12 家報導，因為配額與每來源上限一則都沒進來，就是這種。
-- **驗收**：模型不給工具，回覆只能引用給它的 id（`p0`、`c12`），不存在或重複的丟掉（`rejected`）。模型或認證失敗只少了 Haiku 那部分，不擋蒐集。
+- **驗收**：模型不給工具，回覆只能引用給它的 id（`p0`、`c12`），不存在或重複的丟掉（`rejected`）。模型或認證失敗只少了分群那部分，不擋蒐集。
 - coverage 一樣補原文，內容不足（見上一節）的拿掉；每組最多 `stories.per_story` 則。用到的記進 `state/seen.json`，明天不會再以單則出現。
 - 寫進 curated：頂層 `stories`（`id`、`uids`、`coverage`），收錄項目多一個 `story`；`stats.cluster` 是統計。coverage 不是收錄項目，不帶 mark、不算配額。
   writer 的 KG 也會萃取 coverage，再和今天的連結、過去的事件串成專題素材（[writer/README.md](../writer/README.md)「專題素材」）。

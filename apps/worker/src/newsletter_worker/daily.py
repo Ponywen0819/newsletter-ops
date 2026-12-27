@@ -10,6 +10,7 @@
 """
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import signal
@@ -52,26 +53,40 @@ def read_record() -> dict | None:
 
 
 def say(log: IO[str], message: str) -> None:
-    print(f"=== {datetime.now(TZ):%Y-%m-%d %H:%M:%S} === {message}", file=log, flush=True)
+    print(f"=== {datetime.now(tz()):%Y-%m-%d %H:%M:%S} === {message}", file=log, flush=True)
 
 
-def step(log: IO[str], key: str, *args: str, input: str | None = None, capture: bool = False,
-         stop: threading.Event | None = None) -> tuple[int, str]:
+def step(log: IO[str], key: str, *args: str, input: str | None = None, capture: bool = False,  # noqa: PLR0913
+         stop: threading.Event | None = None, env: dict[str, str] | None = None) -> tuple[int, str]:
     """跑 MODULES[key] 一步，回傳 (exit code, stdout)。逾時是 TIMEOUTS[key]，其餘見 spawn。"""
-    return spawn(log, MODULES[key], *args, limit=TIMEOUTS.get(key), input=input, capture=capture, stop=stop)
+    return spawn(log, MODULES[key], *args, limit=TIMEOUTS.get(key), input=input, capture=capture, stop=stop, env=env)
+
+
+def _signal_proc(proc: subprocess.Popen, sig: int) -> None:
+    if os.name != "nt":
+        try:
+            os.killpg(proc.pid, sig)
+            return
+        except ProcessLookupError:
+            return
+        except OSError:
+            pass
+    with contextlib.suppress(OSError):
+        proc.terminate() if sig == signal.SIGTERM else proc.kill()
 
 
 def spawn(log: IO[str], module: str, *args: str, limit: float | None = None, input: str | None = None,  # noqa: PLR0913 都是 keyword-only
           capture: bool = False, stop: threading.Event | None = None,
           env: dict[str, str] | None = None) -> tuple[int, str]:
     """`python -m module` 一次，回傳 (exit code, stdout)。stdout 只有 capture 時才收；否則和 stderr 一起進 log。
-    stop 被設起來、或跑超過 limit 秒，就對子程序送 SIGTERM；KILL_AFTER 秒後還在就 SIGKILL。超時回 EXIT_TIMEOUT。
+    stop 被設起來、或跑超過 limit 秒，就對子程序群組送 SIGTERM；KILL_AFTER 秒後還在就 SIGKILL。超時回 EXIT_TIMEOUT。
     env 沒給就繼承目前的環境變數。"""
     # PYTHONUTF8：子程序的 stdin/stdout/stderr 也用 UTF-8，和這裡、log 檔一致（Windows 預設是系統編碼）
     env = {**(os.environ if env is None else env), "PYTHONUTF8": "1"}
+    popen_kw: dict = {"start_new_session": True} if os.name != "nt" else {}
     proc = subprocess.Popen([sys.executable, "-m", module, *args], cwd=ROOT, encoding="utf-8", env=env,
                             stdin=subprocess.PIPE if input is not None else subprocess.DEVNULL,
-                            stdout=subprocess.PIPE if capture else log, stderr=log)
+                            stdout=subprocess.PIPE if capture else log, stderr=log, **popen_kw)
     out, sent, t0 = "", False, time.monotonic()
     timed_out, termed_at = False, None
     while True:
@@ -85,10 +100,10 @@ def spawn(log: IO[str], module: str, *args: str, limit: float | None = None, inp
                 timed_out = True
                 say(log, f"超過 {limit:.0f} 秒，停止：{module}")
             if termed_at is None and (timed_out or (stop is not None and stop.is_set())):
-                proc.terminate()
+                _signal_proc(proc, signal.SIGTERM)
                 termed_at = now
             elif termed_at is not None and now - termed_at > KILL_AFTER:
-                proc.kill()
+                _signal_proc(proc, signal.SIGKILL)
     if timed_out:
         return EXIT_TIMEOUT, out
     code = proc.returncode if proc.returncode >= 0 else 128 - proc.returncode
@@ -113,23 +128,24 @@ def run_pipeline(collect_args: list[str], log: IO[str], trigger: str = "cli", st
                    "finished_at": None, "exit_code": None, "step": None}
             atomic.write_text(RECORD, json.dumps(rec))
             code, failed, t0 = 1, [], time.monotonic()  # _run 丟例外時記成失敗
-            os.environ[metrics.RUN_ID_ENV] = f"{datetime.now(TZ):%Y%m%dT%H%M%S}-{trigger}"  # 子程序繼承；有鎖，同時只有一條
+            run_id = f"{datetime.now(tz()):%Y%m%dT%H%M%S}-{trigger}"  # 只透過子程序 env 傳遞，不污染全域 os.environ
+            step_env = {**os.environ, metrics.RUN_ID_ENV: run_id}
             try:
-                code = _run(collect_args, log, stop, failed, start)
+                code = _run(collect_args, log, stop, failed, start, env=step_env)
                 return code
             finally:
                 step_ = failed[-1] if failed else None
                 atomic.write_text(RECORD, json.dumps({**rec, "finished_at": now_iso(), "exit_code": code, "step": step_}))
-                metrics.record("pipeline", seconds=round(time.monotonic() - t0, 1), trigger=trigger, start=start,
-                               exit_code=code, step=step_)
-                os.environ.pop(metrics.RUN_ID_ENV, None)
+                metrics.record("pipeline", run_id=run_id, seconds=round(time.monotonic() - t0, 1), trigger=trigger,
+                               start=start, exit_code=code, step=step_)
     except lock.LockBusy:
         say(log, "已有另一條 pipeline 在跑（state/pipeline.lock 被占用），這次不執行")
         return EXIT_BUSY
 
 
-def _run(collect_args: list[str], log: IO[str], stop: threading.Event | None = None,
-         failed: list[str] | None = None, start: str = "collect") -> int:
+def _run(collect_args: list[str], log: IO[str], stop: threading.Event | None = None,  # noqa: PLR0913, PLR0917
+         failed: list[str] | None = None, start: str = "collect",
+         env: dict[str, str] | None = None) -> int:
     """failed：失敗（或被停止）的那一步會 append 進去。start 之前的步驟不跑（重跑時沿用今天的產出）。"""
     failed = [] if failed is None else failed
     skip = set(STEPS[:STEPS.index(start)])
@@ -143,7 +159,7 @@ def _run(collect_args: list[str], log: IO[str], stop: threading.Event | None = N
             failed.append(key)
             return EXIT_STOPPED, ""
         say(log, label)
-        code, out = step(log, key, *args, input=input, capture=capture, stop=stop)
+        code, out = step(log, key, *args, input=input, capture=capture, stop=stop, env=env)
         if code:
             say(log, f"失敗，exit {code}：{label}")
             failed.append(key)

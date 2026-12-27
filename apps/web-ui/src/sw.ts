@@ -24,15 +24,22 @@ cleanupOutdatedCaches()
 void self.skipWaiting()
 clientsClaim()
 
-// 導覽一律先走網路：Access 逾時的 302 要交給瀏覽器去登入。只有離線才回 precache 的 index.html。
+// 導覽一律先走網路：Access 逾時的 302 要交給瀏覽器去登入。離線、逾時或閘道 502～530 才回 precache 的 index.html。
 const shell = createHandlerBoundToURL('/index.html')
+const NAV_TIMEOUT_MS = 8000
 registerRoute(
   new NavigationRoute(
     async (options) => {
+      const abort = new AbortController()
+      const timer = setTimeout(() => abort.abort(), NAV_TIMEOUT_MS)
       try {
-        return await fetch(options.request)
+        const res = await fetch(options.request, { signal: abort.signal })
+        if (res.status >= 502 && res.status <= 530) return shell(options)
+        return res
       } catch {
         return shell(options)
+      } finally {
+        clearTimeout(timer)
       }
     },
     { denylist: [/^\/api\//] },
@@ -42,13 +49,26 @@ registerRoute(
 // 順序很重要：precache 的路由排在導覽路由前面的話，`/` 會永遠吃快取，Access 逾時的使用者出不去
 addRoute()
 
-// 只快取 today／reports，網路優先、只存 200。session、auth、feedback、heartbeat 絕不能進快取。
+// 只快取 today／reports，網路優先、只存 200 且為 JSON（排除 offlineCopy.ts 的 cache: 'no-store' 同步請求，免得誤回舊快取）。
+// 端點健康、feedback、heartbeat、ops 絕不能進快取。
 registerRoute(
-  ({ sameOrigin, url }) => sameOrigin && /^\/api\/(today|reports(\/\d{4}-\d{2}-\d{2})?)$/.test(url.pathname),
+  ({ request, sameOrigin, url }) =>
+    sameOrigin &&
+    request.cache !== 'no-store' &&
+    /^\/api\/(today|reports(\/\d{4}-\d{2}-\d{2})?)$/.test(url.pathname),
   new NetworkFirst({
     cacheName: API_CACHE,
     networkTimeoutSeconds: 4,
-    plugins: [new CacheableResponsePlugin({ statuses: [200] })],
+    plugins: [
+      new CacheableResponsePlugin({ statuses: [200] }),
+      {
+        cacheWillUpdate: async ({ response }) => {
+          if (!response || response.status !== 200 || response.redirected) return null
+          const ctype = (response.headers.get('content-type') ?? '').toLowerCase()
+          return ctype.includes('application/json') ? response : null
+        },
+      },
+    ],
   }),
 )
 

@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { Link, useParams, useSearchParams } from 'react-router-dom'
 import { api, ApiError } from '../api'
-import { Loading, Notice } from '../components/Notice'
+import { Loading, Notice } from '@ponywen0819/ui-kit'
 import { useDocumentTitle, useFetch, useRecovered } from '../hooks'
 import type { Mark } from '../types'
 
@@ -42,6 +42,11 @@ export function FeedbackPage() {
     setFailed(false)
   }
   const statusRef = useRef<HTMLParagraphElement>(null)
+  const routeKey = `${param}|${vote ?? ''}`
+  const routeKeyRef = useRef(routeKey)
+  useEffect(() => {
+    routeKeyRef.current = routeKey
+  }, [routeKey])
   const [saves, setSaves] = useState(0) // 每存完一次加一：按鈕可能被換掉或在 busy 時失焦，焦點移到結果
   useDocumentTitle('回饋')
   useEffect(() => {
@@ -62,7 +67,7 @@ export function FeedbackPage() {
       <>
         <Notice title="讀取失敗">{readable(error)}</Notice>
         <p>
-          <button type="button" className="auth-btn auth-primary" onClick={() => setRetry((n) => n + 1)}>
+          <button type="button" className="ui-btn ui-btn-primary" onClick={() => setRetry((n) => n + 1)}>
             再試一次
           </button>
         </p>
@@ -77,9 +82,11 @@ export function FeedbackPage() {
   const settled = confirmed || (same && first === vote) // 信裡選的已經記下了，不必再確認
 
   const save = async (mark: Mark) => {
+    const reqKey = routeKeyRef.current
     setBusy(true)
     setFailed(false) // 再失敗一次時 status 的文字會變，螢幕閱讀器才會再唸
     const result = await api.feedbackAll(uids, mark)
+    if (routeKeyRef.current !== reqKey) return
     setSaved((prev) => ({ ...prev, ...Object.fromEntries(result.saved.map((row) => [row.uid, row.mark])) }))
     setFailed(result.failed)
     if (settled || !result.failed) setConfirmed(true) // 已經在改標畫面：部分失敗也留在這裡
@@ -101,9 +108,9 @@ export function FeedbackPage() {
       </p>
       {settled ? (
         // 在信裡按錯了：這裡就能改或取消，不必回信件、也不必在整份晨報裡找那一則
-        <div className="auth-actions">
+        <div className="ui-actions">
           {CHOICES.filter((c) => !same || c.mark !== first).map((c) => (
-            <button key={c.mark || 'clear'} type="button" className="auth-btn" disabled={busy} onClick={() => void save(c.mark)}>
+            <button key={c.mark || 'clear'} type="button" className="ui-btn" disabled={busy} onClick={() => void save(c.mark)}>
               {c.text}
             </button>
           ))}
@@ -116,8 +123,8 @@ export function FeedbackPage() {
             </p>
           )}
           {!same && <p>這幾篇目前的標記不一致，確認後會統一標為 {LABEL[vote]}。</p>}
-          {/* 沿用 /auth 頁的按鈕樣式 */}
-          <button type="button" className="auth-btn auth-primary" disabled={busy} onClick={() => void save(vote)}>
+          {/* 沿用 ui-kit 的按鈕樣式 */}
+          <button type="button" className="ui-btn ui-btn-primary" disabled={busy} onClick={() => void save(vote)}>
             確認標為 {LABEL[vote]}
           </button>
         </>

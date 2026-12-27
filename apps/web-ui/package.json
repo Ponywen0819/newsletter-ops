@@ -16,6 +16,7 @@
     "lint": "oxlint --deny-warnings"
   },
   "dependencies": {
+    "@ponywen0819/ui-kit": "https://github.com/Ponywen0819/ui-kit/releases/download/v0.1.0/ponywen0819-ui-kit-0.1.0.tgz",
     "react": "^19.3.0",
     "react-dom": "^19.3.0",
     "react-router-dom": "^7.18.4"

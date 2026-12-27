@@ -1,19 +1,17 @@
 import { type ChangeEvent, useEffect, useMemo, useRef, type FormEvent, type ReactNode } from 'react'
 import { Link, useLocation, useSearchParams } from 'react-router-dom'
 import { api } from '../api'
-import { Loading, Notice } from '../components/Notice'
-import { ReaderShell } from '../components/ReaderShell'
+import { Loading, Notice, ReaderShell, Toc, useSectionNav } from '@ponywen0819/ui-kit'
 import { useDocumentTitle, useFetch, useRecovered } from '../hooks'
 import { groupByMonth } from '../reportMonths'
 import type { ReportSummary } from '../types'
-import { useSectionNav } from '../useSectionNav'
 
 /** 一列＝一個連結（日期＋頭條或命中的那一行）：點哪裡都進那份晨報，螢幕閱讀器唸得出是哪一則。 */
 function Row({ date, children }: { date: string; children: ReactNode }) {
   return (
     <li>
       <Link to={`/reports/${date}`}>
-        <span className="reports-date">{date}</span> <span className="reports-text">{children}</span>
+        <span className="ui-rows-key">{date}</span> <span className="ui-rows-text">{children}</span>
       </Link>
     </li>
   )
@@ -21,7 +19,7 @@ function Row({ date, children }: { date: string; children: ReactNode }) {
 
 function Rows({ items }: { items: ReportSummary[] }) {
   return (
-    <ul className="reports">
+    <ul className="ui-rows">
       {items.length === 0 && <li>目前還沒有任何晨報。</li>}
       {items.map(({ date, headline }) => (
         <Row key={date} date={date}>
@@ -102,7 +100,7 @@ function SearchResults({ q }: { q: string }) {
         <p className="report-search-count" role="status">
           {data.results.length ? `找到 ${data.results.length}${data.truncated ? '+' : ''} 筆` : `沒有找到「${q}」`}
         </p>
-        <ul className="reports">
+        <ul className="ui-rows">
           {data.results.map(({ date, text }, i) => (
             <Row key={`${date}-${i}`} date={date}>
               {highlight(text, q)}
@@ -151,17 +149,13 @@ function AllReports() {
       side={
         <Side q="">
           {grouped && (
-            <nav ref={navRef} className="reader-nav reader-nav-months" aria-label="月份目錄">
-              <ul>
-                {months.map((month) => (
-                  <li key={month.id}>
-                    <a href={`#${month.id}`} aria-current={month.id === activeId ? 'true' : undefined} onClick={onLinkClick(month.id)}>
-                      <span>{month.label}</span> <small className="reader-nav-count">{month.items.length} 份</small>
-                    </a>
-                  </li>
-                ))}
-              </ul>
-            </nav>
+            <Toc
+              ref={navRef}
+              label="月份目錄"
+              groups={[{ items: months.map((month) => ({ id: month.id, label: month.label, meta: `${month.items.length} 份` })) }]}
+              activeId={activeId}
+              onLinkClick={onLinkClick}
+            />
           )}
         </Side>
       }

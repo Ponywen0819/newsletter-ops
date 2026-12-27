@@ -1,3 +1,4 @@
+import { BAR_COLORS, PAGE_COLORS, themeInit } from '@ponywen0819/ui-kit/vite'
 import react from '@vitejs/plugin-react'
 import { loadEnv } from 'vite'
 import { VitePWA } from 'vite-plugin-pwa'
@@ -13,6 +14,8 @@ export default defineConfig(({ mode }) => {
   return {
     plugins: [
       react(),
+      // 狀態列顏色（theme-color）與繪製前套用主題的 theme-init.js（外部檔，CSP 不用放寬）
+      themeInit(),
       VitePWA({
         strategies: 'injectManifest',
         srcDir: 'src',
@@ -31,8 +34,8 @@ export default defineConfig(({ mode }) => {
           start_url: '/',
           scope: '/',
           display: 'standalone',
-          theme_color: '#ffffff', // 標頭底色（styles/base.css 的 --card）
-          background_color: '#f3f4f6', // --page
+          theme_color: BAR_COLORS.light, // 標頭底色（ui-kit 的 --card）
+          background_color: PAGE_COLORS.light, // --page
           icons: [
             { src: '/icons/icon-192.png', sizes: '192x192', type: 'image/png' },
             { src: '/icons/icon-512.png', sizes: '512x512', type: 'image/png' },

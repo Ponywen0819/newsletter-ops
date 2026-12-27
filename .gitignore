@@ -62,8 +62,12 @@
 !/config/*.md
 !/config/sources.d/*.json
 
-# 報告撰寫的 skill
+# 報告撰寫的 skill（舊位置；writer 現改用 packages/writer/prompts/ 的純 prompt 檔，經系統提示注入）
 !/.claude/skills/**
+!/packages/writer/prompts/**
+
+# 驗證 spikes（本地模型／Hermes 後端的實測腳本與結論）
+!/spikes/**
 
 # GitHub Actions（push 時跑 lint 與測試）
 !/.github/**

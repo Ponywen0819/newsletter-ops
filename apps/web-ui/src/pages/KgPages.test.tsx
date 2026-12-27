@@ -10,7 +10,7 @@ import type { KgEntityPayload, KgEvent, KgItemPayload } from '../types'
 const U1 = '3333333333333333'
 
 function open(path: string, routes: Parameters<typeof mockFetch>[0]) {
-  const net = mockFetch({ 'GET /api/session': () => ({ json: { local: false } }), ...routes })
+  const net = mockFetch(routes)
   render(
     <MemoryRouter initialEntries={[path]}>
       <App />
@@ -66,7 +66,7 @@ const item = (over: Partial<KgItemPayload> = {}): KgItemPayload => ({
 })
 
 const detail = () => within(screen.getByRole('region', { name: '事件詳情' }))
-const IGNORED = new Set(['/api/heartbeat', '/api/session', '/api/auth-health'])
+const IGNORED = new Set(['/api/heartbeat', '/api/auth-health'])
 const sent = (net: ReturnType<typeof mockFetch>) => net.calls.filter((c) => !IGNORED.has(c.path))
 
 afterEach(() => {

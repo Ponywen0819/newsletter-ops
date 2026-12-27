@@ -17,7 +17,7 @@ from newsletter_shared import auth_health, lock
 from newsletter_worker import daily
 from newsletter_worker import service as svc
 from newsletter_worker.service import (
-    check_due, due, expiry_notice, failure_notice, make_server, next_run_at, parse_hhmm, round_due,
+    check_due, due, failure_notice, make_server, next_run_at, parse_hhmm, round_due,
 )
 
 
@@ -77,7 +77,7 @@ TODAY, YESTERDAY = "2026-11-03", "2026-11-02"
     ("08:40", rec(TODAY, True, 1), True, "busy"),
     ("10:00", rec(TODAY, True, 1, "retry"), False, None),         # 重跑過了還失敗：等明天
     ("10:00", rec(TODAY, True, 3, "manual"), False, "retry"),     # 手動跑的失敗也重跑一次
-    ("10:00", rec(TODAY, True, 5), False, None),                  # 認證失效、額度用完、被停止：不重跑
+    ("10:00", rec(TODAY, True, 5), False, None),                  # 端點驗證失敗、限速、被停止：不重跑
     ("10:00", rec(TODAY, True, 6), False, None),
     ("10:00", rec(TODAY, True, 143), False, None),
     ("10:00", rec(TODAY, False), False, "catchup"),               # 開始沒結束、鎖空著：被打斷，重跑
@@ -112,38 +112,15 @@ def test_check_due():
 def test_failure_notice():
     n = failure_notice(5, {"date": "2026-11-03", "step": "write"}, ["line a", "line b"], retried=False)
     assert n["subject"] == "晨報失敗 2026-11-03：撰寫報告（exit 5）"
-    assert "/auth" in n["text"] and "重跑也沒用" in n["text"] and n["text"].endswith("line a\nline b\n")
+    assert "NEWSLETTER_LLM_API_KEY" in n["text"] and "重跑也沒用" in n["text"] and n["text"].endswith("line a\nline b\n")
     assert "8790/run?from=write'" in n["text"] and n["text"].index("8790/run") < n["text"].index("line a")  # 補跑指令在 log 前面
     assert "8790/run'" in failure_notice(1, {"step": "collect"}, [], retried=True)["text"]
     assert "8790/run?from=render'" in failure_notice(1, {"step": "send"}, [], retried=True)["text"]
+    n = failure_notice(6, {"date": "2026-11-03", "step": "write"}, [], retried=False)
+    assert "限速" in n["text"]  # exit 6：模型伺服器限速／過載的提示
     n = failure_notice(3, {"date": "2026-11-03", "step": "collect"}, [], retried=True)
     assert "蒐集新聞" in n["subject"] and "已經自動重跑過一次" in n["text"]
     assert "?" in failure_notice(1, None, [], retried=True)["subject"]
-
-
-EXPIRING = {"state": "expiring", "days_left": 7, "expires_at": "2027-01-01"}
-
-
-def test_expiry_notice():
-    n = expiry_notice(EXPIRING)
-    assert n is not None and "剩 7 天" in n["subject"] and "2027-01-01" in n["text"] and "/auth" in n["text"]
-    assert expiry_notice({**EXPIRING, "days_left": 6}) is None  # 只在固定幾天提醒，不要天天寄
-    assert expiry_notice({"state": "ok", "days_left": 30}) is None and expiry_notice({"state": "missing"}) is None
-    assert "已經過期" in expiry_notice({"state": "expired", "days_left": -1, "expires_at": "x"})["subject"]
-    assert expiry_notice({"state": "expired", "days_left": -5, "expires_at": "x"}) is None
-
-
-def test_remind_once_a_day(tmp_path):
-    """驗證時間之後每天檢查一次：同一天不重寄，還沒到時間不檢查。"""
-    service = service_for(tmp_path, AT)
-    service.token_status = lambda: EXPIRING
-    service.remind(tpe("2026-11-08T07:00"))
-    assert service.notices == []
-    service.remind(tpe("2026-11-08T07:31"))
-    service.remind(tpe("2026-11-08T12:00"))
-    assert len(service.notices) == 1
-    service.remind(tpe("2026-11-09T07:31"))
-    assert len(service.notices) == 2
 
 
 def test_http(steps):
@@ -236,7 +213,7 @@ def today_record(**kw) -> None:
 
 
 def test_tick_catchup_and_auth_check(steps):
-    """開始了沒結束、鎖空著（被打斷）：tick 重跑；跑完同一天不再跑。認證驗證排在 pipeline 前面，同一天不再驗。"""
+    """開始了沒結束、鎖空著（被打斷）：tick 重跑；跑完同一天不再跑。端點檢查排在 pipeline 前面，同一天不再驗。"""
     service = service_for(steps, time(0, 0), time(0, 0))
     today_record(finished_at=None)
     service.tick(datetime.now(timezone.utc))
@@ -252,9 +229,9 @@ def test_tick_catchup_and_auth_check(steps):
 
 def test_tick_failures_and_retry(steps):
     service = service_for(steps, time(0, 0), time(0, 0))
-    tick(service)  # 先驗過今天的認證、跑過一次
+    tick(service)  # 先做過今天的端點檢查、跑過一次
 
-    # 寫報告授權失敗（exit 5）／額度用完（6）：順手更新驗證結果；其他失敗不動它
+    # 寫報告時端點驗證失敗（exit 5）／限速（6）：順手更新檢查結果；其他失敗不動它
     for fail, want in (("write:5", "auth"), ("write:6", "quota"), ("collect:3", "quota")):
         os.environ["FAKE_FAIL"] = fail
         daily.RECORD.unlink()
@@ -349,10 +326,9 @@ def test_sigterm(tmp_path):
 
 
 def test_schedule_off(steps):
-    """測試區：不排程、不補跑、不驗認證、不寄提醒，status 沒有下次執行時間；POST /run 照常。"""
+    """測試區：不排程、不補跑、不驗端點健康、不寄備份，status 沒有下次執行時間；POST /run 照常。"""
     service = service_for(steps, time(0, 0), time(0, 0))
     service.scheduled = False
-    service.token_status = lambda: EXPIRING
     service.tick(datetime.now(timezone.utc))
     assert service.current is None and service.checks == [] and service.notices == []
     assert service.status()["next_run_at"] is None

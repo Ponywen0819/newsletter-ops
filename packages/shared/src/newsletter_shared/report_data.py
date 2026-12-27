@@ -22,8 +22,9 @@ from pathlib import Path
 from newsletter_shared.feedback import MARK_RE
 from newsletter_shared import ROOT, today
 
-LINK = re.compile(r"\[([^\]]+)\]\((https?://[^)\s]+)\)")
+LINK = re.compile(r"\[([^\]]+)\]\((https?://(?:[^()\s]+|\([^()\s]*\))+)\)")
 COMMENT = re.compile(r"^\s*<!--(.*?)-->\s*$")
+INLINE_MARK = re.compile(r"\s*<!--\s*mark:\s*[+-]{0,2}\s*uid=[0-9a-f]{16}\s*-->")
 SUBJECT_RE = re.compile(r"<!--\s*subject[：:]\s*(.*?)\s*-->")
 HEADLINE_RE = re.compile(r"^[ \t]*>[> \t]*\**今日頭條\**[：:]\**[ \t]*(.*)$", re.MULTILINE)
 BOLD = re.compile(r"\*\*(.+?)\*\*")
@@ -83,24 +84,25 @@ def _texts(s: str, held: list) -> list[dict]:
     return nodes
 
 
-def _code(s: str, held: list) -> list[dict]:
+def _bold_no_code(s: str, held: list) -> list[dict]:
     nodes: list[dict] = []
     pos = 0
-    for m in CODE.finditer(s):
+    for m in BOLD.finditer(s):
         nodes += _texts(s[pos:m.start()], held)
-        nodes.append({"type": "code", "text": _restore(m[1], held)})  # 行內碼裡的連結不轉成連結，原樣還原
+        nodes.append({"type": "strong", "children": _texts(m[1], held)})
         pos = m.end()
     return nodes + _texts(s[pos:], held)
 
 
 def _bold(s: str, held: list) -> list[dict]:
+    """先切行內碼再切粗體，避免 `**kwargs` 或 `2 ** 8` 裡面的 ** 被誤當粗體截斷。"""
     nodes: list[dict] = []
     pos = 0
-    for m in BOLD.finditer(s):
-        nodes += _code(s[pos:m.start()], held)
-        nodes.append({"type": "strong", "children": _code(m[1], held)})
+    for m in CODE.finditer(s):
+        nodes += _bold_no_code(s[pos:m.start()], held)
+        nodes.append({"type": "code", "text": _restore(m[1], held)})  # 行內碼裡的連結不轉成連結，原樣還原
         pos = m.end()
-    return nodes + _code(s[pos:], held)
+    return nodes + _bold_no_code(s[pos:], held)
 
 
 def parse_inline(text: str, links: list[tuple[str, str]] | None = None) -> list[dict]:
@@ -135,6 +137,9 @@ class _ReportParser:
                 self.blocks.append({"type": "mark", "uid": uid, "votable": votable_after(self.blocks, standalone_mark=True)})
 
     def bullet(self, indent: str, text: str) -> None:
+        inline_uids = extract_mark_uids(text)
+        if inline_uids:
+            text = INLINE_MARK.sub("", text).rstrip()
         level = len(indent) // 2 + 1
         if self.current is None:  # 新清單一定從第一層開始，開頭就縮排也一樣
             self.current = {"type": "list", "items": [], "votable": votable_after(self.blocks)}
@@ -147,9 +152,13 @@ class _ReportParser:
             self.stack.append(parent.setdefault("children", []))
         else:
             del self.stack[level:]
-        self.stack[level - 1].append({"inline": parse_inline(text, self.links)})
+        entry: dict = {"inline": parse_inline(text, self.links)}
+        if inline_uids:
+            entry["uids"] = inline_uids
+        self.stack[level - 1].append(entry)
 
     def block(self, line: str) -> None:
+        stripped = line.lstrip()
         if line.startswith("# "):
             title = line[2:].strip()
             date = TITLE_DATE.search(title)
@@ -159,8 +168,8 @@ class _ReportParser:
             self.blocks.append({"type": "title", "title": title, "date": date[0] if date else None})
         elif line.startswith("## "):
             self.blocks.append({"type": "heading", "inline": parse_inline(line[3:].strip(), self.links)})
-        elif line.startswith(">"):
-            text = line.lstrip("> ").strip()
+        elif stripped.startswith(">"):
+            text = stripped.lstrip("> ").strip()
             if headline := extract_headline(line):
                 self.headline = headline
             self.blocks.append({"type": "callout", "inline": parse_inline(text, self.links)})
@@ -179,17 +188,27 @@ class _ReportParser:
             self.block(line)
 
 
-def parse_report(markdown: str) -> dict:
+def _parse(markdown: str) -> tuple[_ReportParser, list[dict]]:
     p = _ReportParser()
     for line in markdown.splitlines():
         p.feed(line)
+    seen: set[str] = set()
+    sources = [{"title": t, "url": u} for t, u in p.links if not (u in seen or seen.add(u))]
+    return p, sources
+
+
+def parse_markdown(markdown: str) -> dict:
+    """一般 Markdown → {"blocks", "sources"}，不要求今日頭條與 subject（追問回答用）。"""
+    p, sources = _parse(markdown)
+    return {"blocks": p.blocks, "sources": sources}
+
+
+def parse_report(markdown: str) -> dict:
+    p, sources = _parse(markdown)
     if not p.headline:
         raise ValueError("找不到「> **今日頭條：** …」那一行")
     if not p.subject:
         raise ValueError("找不到 <!-- subject: … --> 註解")
-
-    seen: set[str] = set()
-    sources = [{"title": t, "url": u} for t, u in p.links if not (u in seen or seen.add(u))]
     return {"title": p.title, "subject": p.subject, "headline": p.headline, "blocks": p.blocks, "sources": sources}
 
 
@@ -225,7 +244,11 @@ def check(argv: list[str] | None = None, root: Path = ROOT) -> int:
     """newsletter-report-check：報告格式正確 exit 0；找不到檔或格式不符 exit 1，原因印到 stderr。"""
     args = sys.argv[1:] if argv is None else argv
     stamp = args[0] if args else today(root)
-    src = root / "reports" / f"{stamp}.md"
+    reports_dir = (root / "reports").resolve()
+    src = (reports_dir / f"{stamp}.md").resolve()
+    if Path(stamp).name != stamp or not src.is_relative_to(reports_dir):
+        print(f"不合法的報告名稱：{stamp}", file=sys.stderr)
+        return 1
     if not src.exists():
         print(f"找不到 {src}", file=sys.stderr)
         return 1

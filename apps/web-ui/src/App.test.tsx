@@ -6,8 +6,8 @@ import { App } from './App'
 import { mockFetch } from './test/fetchMock'
 import { report, UID_A } from './test/fixtures'
 
-function open(path: string, routes: Parameters<typeof mockFetch>[0], local = false) {
-  const net = mockFetch({ 'GET /api/session': () => ({ json: { local } }), ...routes })
+function open(path: string, routes: Parameters<typeof mockFetch>[0]) {
+  const net = mockFetch(routes)
   render(
     <MemoryRouter initialEntries={[path]}>
       <App />
@@ -128,14 +128,22 @@ describe('路由', () => {
   it.each([
     [{ exit_code: 3, trigger: 'schedule' }, null], // 30 分鐘後會自動重跑：不叫人手動
     [{ exit_code: 3, trigger: 'retry' }, ['到維運頁重跑', '/ops']],
-    [{ exit_code: 5, trigger: 'schedule' }, ['到授權頁處理', '/auth']], // 認證失敗：去授權頁
-  ])('/ 產生失敗的處理入口（本機）%#', async (over, link) => {
+    [{ exit_code: 5, trigger: 'schedule' }, null], // 端點設定問題：沒有網頁入口，只有文字說明
+  ])('/ 產生失敗的處理入口 %#', async (over, link) => {
     const run = { started_at: 'a', finished_at: 'b', step: 'collect', ...over }
-    open('/', { 'GET /api/today': () => ({ json: { date: '2026-10-03', latest: null, report: null, marks: {}, run } }) }, true)
+    open('/', { 'GET /api/today': () => ({ json: { date: '2026-10-03', latest: null, report: null, marks: {}, run } }) })
     await screen.findByRole('heading', { name: '2026-10-03 的晨報產生失敗' })
-    await waitFor(() => expect(screen.getByRole('link', { name: '維運' })).toBeInTheDocument()) // session 已經到了
-    const found = screen.queryAllByRole('link', { name: /重跑|授權頁/ }).map((a) => [a.textContent, a.getAttribute('href')])
+    expect(screen.getByRole('link', { name: '維運' })).toBeInTheDocument()
+    const found = screen.queryAllByRole('link', { name: /重跑/ }).map((a) => [a.textContent, a.getAttribute('href')])
     expect(found).toEqual(link ? [link] : [])
+  })
+
+  it('exit 5（LLM 端點設定問題）：沒有連結，只有文字說明', async () => {
+    const run = { started_at: 'a', finished_at: 'b', step: 'collect', exit_code: 5, trigger: 'schedule' }
+    open('/', { 'GET /api/today': () => ({ json: { date: '2026-10-03', latest: null, report: null, marks: {}, run } }) })
+    await screen.findByRole('heading', { name: '2026-10-03 的晨報產生失敗' })
+    expect(screen.getByText(/LLM 端點設定問題，請在主機上處理/)).toBeInTheDocument()
+    expect(screen.queryByRole('link', { name: /授權/ })).toBeNull()
   })
 
   it('/ 開著過夜的 App：回到前景時上次載入超過 10 分鐘就重問，換成今天的晨報', async () => {
@@ -163,13 +171,13 @@ describe('路由', () => {
     expect(await screen.findByRole('heading', { level: 1, name: '每日晨間簡報' })).toBeInTheDocument()
   })
 
-  it('/ 產生失敗：本機給維運頁的連結；提示在整個版面最上面（手機先看到它，不是舊晨報的標題）', async () => {
+  it('/ 產生失敗：給維運頁的連結；提示在整個版面最上面（手機先看到它，不是舊晨報的標題）', async () => {
     const fallback = { date: '2026-10-02', report, marks: {}, prev: null, next: null }
     const run = { trigger: 'retry', started_at: 'a', finished_at: 'b', exit_code: 3, step: 'collect' }
-    open('/', { 'GET /api/today': () => ({ json: { date: '2026-10-03', latest: '2026-10-02', report: null, marks: {}, fallback, run } }) }, true)
+    open('/', { 'GET /api/today': () => ({ json: { date: '2026-10-03', latest: '2026-10-02', report: null, marks: {}, fallback, run } }) })
     const banner = (await screen.findByText('2026-10-03 的晨報產生失敗')).closest('p')!
     expect(await within(banner).findByRole('link', { name: '到維運頁重跑' })).toHaveAttribute('href', '/ops')
-    expect(banner.nextElementSibling).toHaveClass('reader') // 在兩欄版面之前
+    expect(banner.nextElementSibling).toHaveClass('ui-reader') // 在兩欄版面之前
   })
 
   it('/ 當日跑成功但還沒有晨報檔：照一般的還沒產出', async () => {
@@ -212,7 +220,7 @@ describe('路由', () => {
 
   it('/stats：從歷史晨報的左欄連過去', async () => {
     open('/reports', { 'GET /api/reports': () => ({ json: { reports: [] } }) })
-    expect(within(document.querySelector('.reader-side') as HTMLElement).getByRole('link', { name: '回饋統計 →' })).toHaveAttribute('href', '/stats')
+    expect(within(document.querySelector('.ui-reader-side') as HTMLElement).getByRole('link', { name: '回饋統計 →' })).toHaveAttribute('href', '/stats')
   })
 
   it('/stats：三組表格（則數多的在前、比例）；沒有回饋時說明', async () => {
@@ -287,15 +295,19 @@ describe('路由', () => {
     expect(nav.queryByRole('link', { name: '晨報' })).toBeNull()
   })
 
-  it('導覽的「Claude 授權」只在本機出現；問不到 session 時當作不是本機', async () => {
-    open('/nope', {}, true)
-    expect(await screen.findByRole('link', { name: 'Claude 授權' })).toBeInTheDocument()
-  })
-
-  it('後端連不上：session 失敗不影響晨報，只是沒有授權連結', async () => {
-    open('/', { 'GET /api/session': () => ({ status: 502, json: {} }), 'GET /api/today': () => ({ json: { date: '2026-09-28', latest: null, report, marks: {} } }) })
-    expect(await screen.findByRole('heading', { level: 1, name: '每日晨間簡報' })).toBeInTheDocument()
-    expect(screen.queryByRole('link', { name: 'Claude 授權' })).toBeNull()
+  it('主導覽列統一整合全部功能頁：今日晨報、歷史晨報、知識圖譜、回饋統計、維運', async () => {
+    open('/nope', {})
+    await screen.findByRole('heading', { name: '找不到頁面' })
+    const nav = within(screen.getByRole('navigation'))
+    for (const [label, href] of [
+      ['今日晨報', '/'],
+      ['歷史晨報', '/reports'],
+      ['知識圖譜', '/kg'],
+      ['回饋統計', '/stats'],
+      ['維運', '/ops'],
+    ]) {
+      expect(nav.getByRole('link', { name: label })).toHaveAttribute('href', href)
+    }
   })
 })
 
@@ -309,16 +321,15 @@ describe('版面由路由決定', () => {
     ['/', 'reader'],
     ['/reports', 'reader'],
     ['/reports/2026-09-28', 'reader'],
-    ['/auth', 'single'],
     [`/feedback/${UID_A}`, 'single'],
     ['/nope', 'single'],
   ])('%s → %s', (path, expected) => {
-    open(path, { 'GET /api/today': never, 'GET /api/reports': never, 'GET /api/reports/2026-09-28': never, 'GET /api/auth': never, [`GET /api/feedback/${UID_A}`]: never })
+    open(path, { 'GET /api/today': never, 'GET /api/reports': never, 'GET /api/reports/2026-09-28': never, [`GET /api/feedback/${UID_A}`]: never })
     expect(layout()).toBe(expected)
   })
 
   it('reader 路由的載入中、讀取失敗、找不到、當日未產出，都在右欄（白底內文）裡', async () => {
-    const body = () => document.querySelector('.reader-body')
+    const body = () => document.querySelector('.ui-reader-body')
     open('/', { 'GET /api/today': never })
     expect(body()).toHaveTextContent('載入中…')
     cleanup()
@@ -339,8 +350,8 @@ describe('版面由路由決定', () => {
   })
 
   it('/reports：標題在左欄、日期列表在右欄；載入中與讀取失敗的外框一樣', async () => {
-    const side = () => document.querySelector('.reader-side')
-    const body = () => document.querySelector('.reader-body')
+    const side = () => document.querySelector('.ui-reader-side')
+    const body = () => document.querySelector('.ui-reader-body')
     open('/reports', { 'GET /api/reports': never })
     expect(body()).toHaveTextContent('載入中…')
     expect(side()).toContainElement(screen.getByRole('searchbox', { name: '搜尋歷史晨報' })) // 載入中也能搜尋
@@ -365,7 +376,7 @@ describe('版面由路由決定', () => {
     })
     expect(await screen.findByText('找到 1 筆')).toBeInTheDocument()
     expect(screen.getByRole('link', { name: /^2026-09-28/ })).toHaveAttribute('href', '/reports/2026-09-28')
-    expect([...document.querySelectorAll('.reports mark')].map((m) => m.textContent)).toEqual(['NVIDIA', 'Nvidia'])
+    expect([...document.querySelectorAll('.ui-rows mark')].map((m) => m.textContent)).toEqual(['NVIDIA', 'Nvidia'])
     expect(screen.getByRole('searchbox')).toHaveValue('nvidia')
     await waitFor(() => expect(document.title).toBe('搜尋「nvidia」— 歷史晨報'))
     cleanup()
@@ -377,7 +388,7 @@ describe('版面由路由決定', () => {
       }),
     })
     await screen.findByText('找到 1 筆')
-    expect([...document.querySelectorAll('.reports mark')].map((m) => m.textContent)).toEqual(['Nvidia', '股價'])
+    expect([...document.querySelectorAll('.ui-rows mark')].map((m) => m.textContent)).toEqual(['Nvidia', '股價'])
   })
 
   it('/reports 搜尋：送出就查；沒有結果、太多結果、失敗各有說明；清空回列表', async () => {
@@ -427,7 +438,7 @@ describe('版面由路由決定', () => {
       'GET /api/today': () => ({ json: { date: '2026-09-28', latest: '2026-09-28', report, marks: {} } }),
       'GET /api/reports': () => ({ json: { reports: [{ date: '2026-09-28', headline: '某事發生' }] } }),
       'GET /api/reports/2026-09-28': () => ({ json: { date: '2026-09-28', report, marks: {} } }),
-    }, true)
+    })
     const nav = within(await screen.findByRole('navigation'))
     expect(layout()).toBe('reader')
     await userEvent.click(nav.getByRole('link', { name: '歷史晨報' }))
@@ -436,14 +447,14 @@ describe('版面由路由決定', () => {
     await userEvent.click(link)
     expect(await screen.findByRole('heading', { level: 1, name: '每日晨間簡報' })).toBeInTheDocument()
     expect(layout()).toBe('reader')
-    await userEvent.click(await nav.findByRole('link', { name: 'Claude 授權' }))
+    await userEvent.click(await nav.findByRole('link', { name: '維運' }))
     expect(layout()).toBe('single')
   })
 
   it('single 路由（找不到頁面）不畫兩欄', async () => {
     open('/nope', {})
     expect(await screen.findByRole('heading', { name: '找不到頁面' })).toBeInTheDocument()
-    expect(document.querySelector('.reader')).toBeNull()
+    expect(document.querySelector('.ui-reader')).toBeNull()
   })
 })
 
@@ -470,11 +481,11 @@ describe('離線橫幅', () => {
     onLine.mockRestore()
   })
 
-  it('一開始就離線：直接顯示橫幅；導覽與 /auth 連結的判斷不受影響', async () => {
+  it('一開始就離線：直接顯示橫幅；導覽與維運連結照常顯示', async () => {
     const onLine = vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(false)
-    open('/nope', {}, true)
+    open('/nope', {})
     expect(screen.getByText(/離線中/)).toBeInTheDocument()
-    expect(await screen.findByRole('link', { name: 'Claude 授權' })).toBeInTheDocument()
+    expect(screen.getByRole('link', { name: '維運' })).toBeInTheDocument()
     onLine.mockRestore()
   })
 })
@@ -490,10 +501,10 @@ describe('heartbeat 與快取', () => {
     act(() => void document.dispatchEvent(new Event('visibilitychange'))) // 回到前景：重探，但結果沒變
     await vi.waitFor(() => expect(net.calls.filter((c) => c.path === '/api/heartbeat').length).toBe(2))
     expect(net.calls.filter((c) => c.path === '/api/today')).toHaveLength(1)
-    // session 與 auth-health 是載入時各問一次的（橫幅用），不在這個測試要看的探測／快取順序裡
-    expect(net.calls.slice(0, 4).map((c) => c.path).filter((p) => p !== '/api/session' && p !== '/api/auth-health')).toEqual([
+    expect(net.calls.map((c) => c.path)).toEqual([
       '/api/heartbeat',
       '/api/today',
+      '/api/heartbeat',
     ])
   })
 

@@ -71,7 +71,7 @@ def tpe(s: str) -> datetime:
 
 
 def service_for(tmp: Path, at: time, check_at: time = CHECK_AT) -> Service:
-    """假的認證驗證、通知、heartbeat：記下呼叫，不跑子程序、不寄信。"""
+    """假的 LLM 端點檢查、通知、heartbeat：記下呼叫，不跑子程序、不寄信。"""
     service = Service(at, TPE, check_at, tmp / "logs", tmp / "state" / "auth_health.json")
     service.checks = []  # type: ignore[attr-defined]
     service.checker = lambda: service.checks.append(1) or {"ok": True, "kind": "ok", "message": ""}  # type: ignore[attr-defined]
@@ -79,7 +79,6 @@ def service_for(tmp: Path, at: time, check_at: time = CHECK_AT) -> Service:
     service.notifier = service.notices.append  # type: ignore[attr-defined]
     service.beats = []  # type: ignore[attr-defined]
     service.beat = service.beats.append  # type: ignore[attr-defined]
-    service.token_status = lambda: {"state": "ok", "days_left": 200}
     return service
 
 

@@ -10,7 +10,7 @@ from check_boundaries import check, check_projects, check_root
 def agent(tmp_path):
     base = tmp_path / "agent"
     (base / "src" / "newsletter_agent").mkdir(parents=True)
-    (base / "pyproject.toml").write_text('[project]\nname = "newsletter-agent"\ndependencies = ["newsletter-shared", "claude-agent-sdk>=1"]\n')
+    (base / "pyproject.toml").write_text('[project]\nname = "newsletter-agent"\ndependencies = ["newsletter-shared", "some-external-dep>=1"]\n')
     return base, base / "src" / "newsletter_agent" / "x.py", {"agent": (base, {"shared"})}
 
 

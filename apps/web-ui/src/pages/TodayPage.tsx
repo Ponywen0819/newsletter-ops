@@ -1,11 +1,9 @@
 import { useEffect, useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { api, ApiError, AuthExpiredError } from '../api'
-import { Loading, Notice } from '../components/Notice'
-import { ReaderShell } from '../components/ReaderShell'
+import { Loading, Notice, ReaderShell } from '@ponywen0819/ui-kit'
 import { ReportPanel } from '../components/ReportView'
 import { useDocumentTitle, useFetch, useRecovered } from '../hooks'
-import { useSession } from '../session'
 import type { RunRecord } from '../types'
 
 const RECHECK_MS = 60_000 // 晨報正在產生時多久再問一次（不常駐輪詢：只在這個狀態、頁面在前景時）
@@ -30,14 +28,14 @@ function runNote(run: RunRecord | null | undefined): { title: string; text: stri
 
 const noRetry = (run: RunRecord) => run.trigger === 'retry' || NO_RETRY.has(run.exit_code ?? 0)
 
-/** 執行失敗、不會自動重跑時：本機直接給處理的入口（認證失敗去授權頁，其他去維運頁重跑），遠端只說要在主機上處理。 */
+/** 執行失敗、不會自動重跑時：給維運頁的重跑入口；端點設定問題（exit 5）沒有網頁入口，只能說明。 */
 function FixHint({ run }: { run: RunRecord | null | undefined }) {
-  const local = useSession()?.local
-  if (!local || !run?.finished_at || !run.exit_code || !noRetry(run)) return null
+  if (!run?.finished_at || !run.exit_code || !noRetry(run)) return null
+  if (run.exit_code === 5) return <> LLM 端點設定問題，請在主機上處理</>
   return (
     <>
       {' '}
-      {run.exit_code === 5 ? <Link to="/auth">到授權頁處理</Link> : <Link to="/ops">到維運頁重跑</Link>}
+      <Link to="/ops">到維運頁重跑</Link>
     </>
   )
 }
@@ -82,7 +80,7 @@ export function TodayPage() {
       <ReaderShell>
         <Notice title="讀取失敗">{error.message}</Notice>
         <p>
-          <button type="button" className="auth-btn auth-primary" onClick={() => setAttempt((n) => n + 1)}>
+          <button type="button" className="ui-btn ui-btn-primary" onClick={() => setAttempt((n) => n + 1)}>
             再試一次
           </button>
         </p>
@@ -101,6 +99,7 @@ export function TodayPage() {
       return (
         <ReportPanel
           key={fb.date}
+          date={fb.date}
           report={fb.report}
           marks={fb.marks}
           flags={fb.flags}
@@ -137,5 +136,5 @@ export function TodayPage() {
       </ReaderShell>
     )
   }
-  return <ReportPanel key={data.date} report={data.report} marks={data.marks} flags={data.flags} adjacent={{ prev: data.prev }} />
+  return <ReportPanel key={data.date} date={data.date} report={data.report} marks={data.marks} flags={data.flags} adjacent={{ prev: data.prev }} />
 }

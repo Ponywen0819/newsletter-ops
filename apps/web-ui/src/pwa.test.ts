@@ -57,7 +57,14 @@ describe('index.html', () => {
     expect(existsSync(join(out, 'registerSW.js'))).toBe(true)
   })
 
-  it('theme-color 與 apple-touch-icon 在，圖示檔存在', () => {
+  it('繪製前套用主題的 theme-init.js：外部檔、在 theme-color 後面（執行時才找得到它們）', () => {
+    const html = read('index.html')
+    const script = html.indexOf('<script src="/theme-init.js"')
+    expect(script).toBeGreaterThan(html.lastIndexOf('<meta name="theme-color"'))
+    expect(read('theme-init.js')).toContain('localStorage.getItem("theme")')
+  })
+
+  it('theme-color（ui-kit 的 themeInit 插的）與 apple-touch-icon 在，圖示檔存在', () => {
     const html = read('index.html')
     expect(html).toContain('<meta name="theme-color" media="(prefers-color-scheme: light)" content="#ffffff"')
     expect(html).toContain('<meta name="theme-color" media="(prefers-color-scheme: dark)" content="#1f2937"')
@@ -71,8 +78,9 @@ describe('sw.js', () => {
   // 壓縮後 regex 字面量的 `/` 會被跳脫成 `\/`，先拿掉反斜線再比對
   const source = () => read('sw.js').replaceAll('\\', '')
 
-  it('precache 含 index.html（離線的 shell），但不含 sw.js 自己', () => {
+  it('precache 含 index.html（離線的 shell）與 theme-init.js（離線開頁也不閃），但不含 sw.js 自己', () => {
     expect(source()).toMatch(/url:\s*"index\.html"|"url":\s*"index\.html"/)
+    expect(source()).toMatch(/url:\s*"theme-init\.js"|"url":\s*"theme-init\.js"/)
     expect(source()).not.toMatch(/url:\s*"sw\.js"|"url":\s*"sw\.js"/)
   })
 
@@ -85,8 +93,8 @@ describe('sw.js', () => {
     expect(source()).toContain('api/(today|reports(/')
   })
 
-  it('絕不碰會寫入、因請求而異、或必須打到網路的 API：auth、session、feedback、heartbeat', () => {
-    expect(source()).not.toMatch(/api\/(auth|session|feedback|heartbeat)/)
+  it('絕不碰會寫入、因請求而異、或必須打到網路的 API：端點健康、feedback、heartbeat、ops', () => {
+    expect(source()).not.toMatch(/api\/(auth|feedback|heartbeat|ops)/) // auth 同時守住 /api/auth-health
   })
 
   it('頁面（api.ts）離線時讀的 cache 就是這裡寫的那個；NetworkFirst 有保險逾時', () => {

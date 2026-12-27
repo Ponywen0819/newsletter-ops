@@ -4,7 +4,7 @@ import json
 import os
 from datetime import datetime
 from pathlib import Path
-from zoneinfo import ZoneInfo
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 ROOT = Path(os.environ.get("NEWSLETTER_ROOT") or Path.cwd()).resolve()
 DEFAULT_TZ = "Asia/Taipei"
@@ -16,7 +16,12 @@ def tz(root: Path = ROOT) -> ZoneInfo:
         name = json.loads((root / "config" / "config.json").read_text(encoding="utf-8")).get("timezone")
     except (OSError, ValueError, AttributeError):
         name = None
-    return ZoneInfo(name or DEFAULT_TZ)
+    if isinstance(name, str) and name.strip():
+        try:
+            return ZoneInfo(name.strip())
+        except (ZoneInfoNotFoundError, ValueError):
+            pass
+    return ZoneInfo(DEFAULT_TZ)
 
 
 def today(root: Path = ROOT) -> str:

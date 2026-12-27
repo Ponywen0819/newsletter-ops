@@ -4,13 +4,14 @@ from __future__ import annotations
 import json
 import re
 import threading
-from collections import OrderedDict
+from collections import Counter, OrderedDict
 from dataclasses import dataclass
 from http import HTTPStatus
 from pathlib import Path
 from typing import Callable, Generic, TypeVar
 
-from newsletter_shared import feedback, kg_flags, lock, report_data
+from newsletter_shared import asks as shared_asks
+from newsletter_shared import feedback, kg_flags, lock, report_data, semantic, source_health
 from newsletter_shared import today as shared_today
 
 from .errors import ApiError, NotFound
@@ -125,8 +126,9 @@ class Reports:
         self.today = today or (lambda: shared_today(root))
         self.feedback_path = root / "state" / "feedback.jsonl"
         self.flags_path = root / "state" / "kg_flags.jsonl"
+        self._uid_mu = threading.Lock()
         self._uid_index: tuple[tuple, dict[str, str]] = ((), {})
-        self._digests: FileCache[Digest] = FileCache(_digest)
+        self._digests: FileCache[Digest] = FileCache(_digest, 200)
         self._parsed: FileCache[tuple[dict, frozenset[str]] | ValueError] = FileCache(_parse, PARSED_CACHE)
         self._feedback: FileCache[dict[str, dict]] = FileCache(_feedback_rows)
         self._flags: FileCache[dict[str, str]] = FileCache(kg_flags.read)
@@ -150,18 +152,23 @@ class Reports:
             except OSError:
                 continue
         signature = tuple(stats)
-        cached_sig, cached = self._uid_index
-        if signature == cached_sig:
-            return cached
+        with self._uid_mu:
+            cached_sig, cached = self._uid_index
+            if signature == cached_sig:
+                return cached
         index: dict[str, str] = {}
+        had_error = False
         for date, *_ in stats:  # 新到舊：先寫進來的就是最新的
             try:
                 text = self._report_path(date).read_text(encoding="utf-8")
             except OSError:
+                had_error = True
                 continue
             for uid in report_data.extract_mark_uids(text):
                 index.setdefault(uid, date)
-        self._uid_index = (signature, index)
+        if not had_error:
+            with self._uid_mu:
+                self._uid_index = (signature, index)
         return index
 
     def _feedback_rows(self) -> dict[str, dict]:
@@ -190,11 +197,16 @@ class Reports:
             raise ApiError(HTTPStatus.INTERNAL_SERVER_ERROR, f"報告格式不符：{parsed}")
         report, shown = parsed
         dates = self.report_dates()  # 新到舊
-        i = dates.index(date)
+        try:
+            i = dates.index(date)
+            prev_date = dates[i + 1] if i + 1 < len(dates) else None
+            next_date = dates[i - 1] if i else None
+        except ValueError:
+            prev_date = next_date = None
         flags = self.flags()
         return {"date": date, "report": report, "marks": {u: m for u, m in self.marks().items() if u in shown},
                 "flags": {u: f for u, f in flags.items() if u in shown and f == "wrong"},
-                "prev": dates[i + 1] if i + 1 < len(dates) else None, "next": dates[i - 1] if i else None}
+                "prev": prev_date, "next": next_date}
 
     def run_record(self, date: str) -> dict | None:
         """worker 寫的 state/last_run.json，只回當天的；沒有或壞掉是 None。"""
@@ -215,7 +227,10 @@ class Reports:
             # 今天的還沒產出：附上最新一份，首頁直接顯示，不用再點一次
             payload = {"date": date, "report": None, "marks": {}, "flags": {}}
             if latest:
-                payload["fallback"] = self.report_payload(latest[0])
+                try:
+                    payload["fallback"] = self.report_payload(latest[0])
+                except NotFound:
+                    latest = latest[1:]
         return {**payload, "latest": latest[0] if latest else None, "run": self.run_record(date)}
 
     def _digest(self, date: str) -> Digest | None:
@@ -246,13 +261,57 @@ class Reports:
                             return {"q": q, "results": results[:SEARCH_LIMIT], "truncated": True}
         return {"q": q, "results": results, "truncated": False}
 
+    def _config_json(self) -> dict:
+        try:
+            data = json.loads((self.root / "config" / "config.json").read_text(encoding="utf-8"))
+            return data if isinstance(data, dict) else {}
+        except (OSError, ValueError):
+            return {}
+
+    def source_health_payload(self, days: str = "30") -> dict:
+        try:
+            span = int(days)
+        except ValueError:
+            raise ApiError(HTTPStatus.BAD_REQUEST, "days 必須是整數") from None
+        if not 1 <= span <= 365:
+            raise ApiError(HTTPStatus.BAD_REQUEST, "days 必須在 1–365 之間")
+        rows = self._feedback_rows()
+        summary = source_health.summarize(
+            self.root / "state" / "source_health.jsonl",
+            feedback_rows=rows,
+            days=span,
+            today_str=self.today(),
+        )
+        return {"days": span, "sources": summary}
+
     def feedback_stats(self) -> dict:
-        """newsletter-feedback --stats 的網頁版：依來源／主題／關鍵字的正負面則數，則數多的在前。"""
+        """newsletter-feedback --stats 的網頁版：依來源／主題／關鍵字的正負面則數，並附興趣漂移與來源健康度。"""
         rows = self._feedback_rows()
         groups = {group: [{"name": name, "pos": pos, "neg": neg}
                           for name, (pos, neg) in sorted(counts.items(), key=lambda kv: (-sum(kv[1]), kv[0]))]
                   for group, counts in feedback.stats(rows).items()}
-        return {"total": sum(1 for r in rows.values() if r.get("mark") in feedback.VALID_MARKS), "groups": groups}
+        asked_counts = Counter(
+            topic
+            for rec in shared_asks.read(self.root)
+            if rec.get("status") == "ok"
+            for topic in (rec.get("topics") or [])
+            if isinstance(topic, str) and topic
+        )
+        asked = [{"name": name, "count": count} for name, count in sorted(asked_counts.items(), key=lambda kv: (-kv[1], kv[0]))]
+        drift = semantic.interest_drift(rows, self._config_json(), aliases=semantic.load_aliases(self.root))
+        health = source_health.summarize(
+            self.root / "state" / "source_health.jsonl",
+            feedback_rows=rows,
+            days=30,
+            today_str=self.today(),
+        )
+        return {
+            "total": sum(1 for r in rows.values() if r.get("mark") in feedback.VALID_MARKS),
+            "groups": groups,
+            "asked": asked,
+            "drift": drift,
+            "source_health": health,
+        }
 
     def _find_report(self, uid: str) -> str | None:
         """含有這個 uid 的最新一份報告（日期）。"""

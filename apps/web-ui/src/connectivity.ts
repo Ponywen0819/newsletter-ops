@@ -10,6 +10,7 @@ const REUSE_MS = 5000
 let status: Status = 'ok'
 let recoveries = 0 // 從非 ok 回到 ok 的次數
 let checkedAt = -Infinity
+let probeSeq = 0
 let inflight: Promise<Status> | null = null
 const listeners = new Set<() => void>()
 
@@ -38,24 +39,29 @@ async function probe(): Promise<Status> {
   }
 }
 
-/** 目前的連線狀態。force 才無視重用期；同時多個呼叫共用同一個進行中的探測。 */
+/** 目前的連線狀態。force 才無視重用期；離線事件會讓進行中的探測失效，不再回寫過期狀態。 */
 export function check(force = false): Promise<Status> {
   if (!navigator.onLine) {
+    probeSeq++
+    inflight = null
     set('offline')
     return Promise.resolve(status)
   }
   if (inflight) return inflight
   if (!force && Date.now() - checkedAt < REUSE_MS) return Promise.resolve(status)
-  inflight = probe()
+  const seq = ++probeSeq
+  const p = probe()
     .then((next) => {
+      if (seq !== probeSeq) return status
       checkedAt = Date.now()
       set(next)
       return next
     })
     .finally(() => {
-      inflight = null
+      if (inflight === p) inflight = null
     })
-  return inflight
+  inflight = p
+  return p
 }
 
 const recheck = () => void check(true)
@@ -84,5 +90,6 @@ export function resetConnectivity(): void {
   status = 'ok'
   recoveries = 0
   checkedAt = -Infinity
+  probeSeq = 0
   inflight = null
 }

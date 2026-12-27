@@ -1,7 +1,6 @@
 import { useParams } from 'react-router-dom'
 import { api, ApiError } from '../api'
-import { Loading, Notice } from '../components/Notice'
-import { ReaderShell } from '../components/ReaderShell'
+import { Loading, Notice, ReaderShell } from '@ponywen0819/ui-kit'
 import { ReportPanel } from '../components/ReportView'
 import { useDocumentTitle, useFetch, useRecovered } from '../hooks'
 import { NotFoundPage } from './NotFoundPage'
@@ -30,5 +29,5 @@ export function ReportPage() {
         <Loading />
       </ReaderShell>
     )
-  return <ReportPanel key={data.date} report={data.report} marks={data.marks} flags={data.flags} adjacent={{ prev: data.prev, next: data.next }} />
+  return <ReportPanel key={data.date} date={data.date} report={data.report} marks={data.marks} flags={data.flags} adjacent={{ prev: data.prev, next: data.next }} />
 }
