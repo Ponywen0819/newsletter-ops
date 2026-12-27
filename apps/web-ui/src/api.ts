@@ -46,18 +46,22 @@ export class AuthExpiredError extends Error {
 async function request<T>(path: string, body?: unknown): Promise<T> {
   const init: RequestInit =
     body === undefined
-      ? {}
-      : { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }
+      ? { redirect: 'manual' }
+      : { method: 'POST', redirect: 'manual', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }
   const res = await fetch(path, init)
+  if (res.type === 'opaqueredirect') throw new AuthExpiredError()
   let data: unknown = null
+  let parsed = false
   try {
     data = await res.json()
+    parsed = true
   } catch {
   }
   if (!res.ok) {
     const error = (data as { error?: unknown } | null)?.error
     throw new ApiError(res.status, typeof error === 'string' ? error : `HTTP ${res.status}`)
   }
+  if (!parsed) throw new Error('伺服器回應格式錯誤')
   return data as T
 }
 
@@ -85,7 +89,11 @@ function parseSseBlock(raw: string): AskEvent | null {
     }
   }
   if (!dataLines.length) return null
-  return JSON.parse(dataLines.join('\n')) as AskEvent
+  try {
+    return JSON.parse(dataLines.join('\n')) as AskEvent
+  } catch {
+    return null
+  }
 }
 
 /** POST /api/ask：SSE 串流，不走離線快取。非 2xx 丟 ApiError。 */
@@ -130,6 +138,7 @@ async function askStream(body: AskRequest, onEvent: (event: AskEvent) => void, s
       }
     }
   } finally {
+    void reader.cancel().catch(() => {})
     reader.releaseLock()
   }
 }

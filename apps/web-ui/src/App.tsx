@@ -1,6 +1,5 @@
 import { lazy, type ReactNode, Suspense } from 'react'
 import { Route, Routes } from 'react-router-dom'
-import { AuthHealthProvider } from './authHealth'
 import { Layout } from './components/Layout'
 import { Loading } from '@ponywen0819/ui-kit'
 import { useOfflineSync } from './hooks'
@@ -32,26 +31,24 @@ export function App() {
   useOfflineSync()
   return (
     <SessionProvider>
-      <AuthHealthProvider>
-        <Routes>
-          <Route element={<Layout variant="reader" />}>
-            <Route index element={<TodayPage />} />
-            <Route path="reports" element={<ReportListPage />} />
-            <Route path="reports/:date" element={<ReportPage />} />
-          </Route>
-          <Route element={<Layout variant="single" />}>
-            <Route path="feedback/:uid" element={<FeedbackPage />} />
-            <Route path="stats" element={<StatsPage />} />
-            <Route path="kg" element={later(<KgIndexPage />)} />
-            <Route path="kg/item/:uids" element={later(<KgItemPage />)} />
-            <Route path="kg/entity/:key" element={later(<KgEntityPage />)} />
-            <Route path="ops" element={later(<OpsPage />)} />
-            <Route path="ops/metrics" element={later(<OpsMetricsPage />)} />
-            <Route path="ops/config" element={later(<OpsConfigPage />)} />
-            <Route path="*" element={<NotFoundPage />} />
-          </Route>
-        </Routes>
-      </AuthHealthProvider>
+      <Routes>
+        <Route element={<Layout variant="reader" />}>
+          <Route index element={<TodayPage />} />
+          <Route path="reports" element={<ReportListPage />} />
+          <Route path="reports/:date" element={<ReportPage />} />
+        </Route>
+        <Route element={<Layout variant="single" />}>
+          <Route path="feedback/:uid" element={<FeedbackPage />} />
+          <Route path="stats" element={<StatsPage />} />
+          <Route path="kg" element={later(<KgIndexPage />)} />
+          <Route path="kg/item/:uids" element={later(<KgItemPage />)} />
+          <Route path="kg/entity/:key" element={later(<KgEntityPage />)} />
+          <Route path="ops" element={later(<OpsPage />)} />
+          <Route path="ops/metrics" element={later(<OpsMetricsPage />)} />
+          <Route path="ops/config" element={later(<OpsConfigPage />)} />
+          <Route path="*" element={<NotFoundPage />} />
+        </Route>
+      </Routes>
     </SessionProvider>
   )
 }

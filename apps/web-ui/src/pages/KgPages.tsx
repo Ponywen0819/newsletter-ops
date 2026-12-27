@@ -1,7 +1,7 @@
 import { type FormEvent, useState } from 'react'
 import { Link, useParams, useSearchParams } from 'react-router-dom'
 import { api, ApiError } from '../api'
-import { EXTERNAL } from '../components/Inline'
+import { EXTERNAL, SAFE_HREF } from '../components/Inline'
 import { entityPath, KgView, TYPE_LABEL } from '../components/KgView'
 import { Loading, Notice } from '@ponywen0819/ui-kit'
 import { useDocumentTitle, useFetch, useRecovered } from '../hooks'
@@ -97,9 +97,10 @@ export function KgItemPage() {
   const [params, setParams] = useSearchParams()
   const depth = params.get('depth') === '2' ? 2 : 1
   const [version, setVersion] = useState(0)
-  const { data: fresh, error } = useFetch(() => api.kg.item(uids.split(','), depth), [uids, depth, version, useRecovered()])
+  const cleaned = [...new Set(uids.split(',').filter(Boolean))]
+  const { data: fresh, error } = useFetch(() => api.kg.item(cleaned, depth), [uids, depth, version, useRecovered()])
   const latest = useLatest(fresh)
-  const data = latest?.uids.join(',') === [...new Set(uids.split(','))].join(',') ? latest : undefined // 換一則時不要先顯示上一則
+  const data = latest?.uids.join(',') === cleaned.join(',') ? latest : undefined // 換一則時不要先顯示上一則
   const first = data?.items[0]
   useDocumentTitle(first ? `脈絡：${first.title}` : '新聞脈絡')
   if (error) return <Failed error={error} missing="這則新聞還沒被萃取成事件。" />
@@ -111,9 +112,13 @@ export function KgItemPage() {
       <ul className="kg-items">
         {data.items.map((item) => (
           <li key={item.uid}>
-            <a href={item.url} {...EXTERNAL}>
-              {item.title || item.url}
-            </a>
+            {SAFE_HREF.test(item.url) ? (
+              <a href={item.url} {...EXTERNAL}>
+                {item.title || item.url}
+              </a>
+            ) : (
+              item.title || item.url
+            )}
             <span>
               {item.source} · {item.date}
             </span>
@@ -155,7 +160,7 @@ export function KgEntityPage() {
   const [version, setVersion] = useState(0)
   const { data: fresh, error } = useFetch(() => api.kg.entity(key, days), [key, days, version, useRecovered()])
   const data = useLatest(fresh)
-  const current = data?.entity.key === key ? data : undefined // 換實體時不要先顯示上一個
+  const current = data?.entity.key.toLowerCase() === key.toLowerCase() ? data : undefined // 換實體時不要先顯示上一個
   useDocumentTitle(current ? `${current.entity.name} — 知識圖譜` : '知識圖譜')
   if (error) return <Failed error={error} missing="找不到這個實體。" />
   if (!current) return <Loading />

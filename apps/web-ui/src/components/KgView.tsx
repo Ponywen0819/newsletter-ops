@@ -3,7 +3,7 @@ import { Link } from 'react-router-dom'
 import { edgePath, HIT, layoutEvents, RADIUS, shortDate, shortLabel } from '../kgLayout'
 import type { Flags, KgEntityType, KgEvent, KgFlag, KgGraph, KgKind, KgLink, KgStatus } from '../types'
 import { FactFlagButton } from './FactFlagButton'
-import { EXTERNAL } from './Inline'
+import { EXTERNAL, SAFE_HREF } from './Inline'
 
 export const TYPE_LABEL: Record<KgEntityType, string> = {
   org: '組織',
@@ -169,9 +169,13 @@ function Detail({ event, graph, byId, flags, onFlag, onSelect, centered, ref }: 
       {event.quote && <blockquote className="kg-quote">{event.quote}</blockquote>}
       <p className="kg-source">
         原文：
-        <a href={event.url} {...EXTERNAL}>
-          {event.title || event.url}
-        </a>
+        {SAFE_HREF.test(event.url) ? (
+          <a href={event.url} {...EXTERNAL}>
+            {event.title || event.url}
+          </a>
+        ) : (
+          event.title || event.url
+        )}
       </p>
       {event.entities.length > 0 && (
         <ul className="kg-chips" aria-label="提到的實體">

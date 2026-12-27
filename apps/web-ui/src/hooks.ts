@@ -27,7 +27,9 @@ export function useOfflineSync(): void {
     // oxlint-disable-next-line react/exhaustive-effect-dependencies -- 恢復連線（recovered 變了）就要再同步一次
   }, [recovered])
   useEffect(() => {
-    const onVisible = () => document.visibilityState === 'visible' && void sync()
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') void flush().finally(() => void sync())
+    }
     document.addEventListener('visibilitychange', onVisible)
     return () => document.removeEventListener('visibilitychange', onVisible)
   }, [])

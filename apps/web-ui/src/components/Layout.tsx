@@ -4,7 +4,7 @@ import { NavLink, Outlet, useLocation } from 'react-router-dom'
 import type { Status } from '../connectivity'
 import { useConnectivity } from '../hooks'
 import { useSession } from '../session'
-import { lastSync, type SyncRecord } from '../sync'
+import { getSyncVersion, lastSync, subscribeSync, type SyncRecord } from '../sync'
 import { clearNotice, getNotice, subscribeQueue } from '../feedbackQueue'
 
 const BANNER: Record<Exclude<Status, 'ok'>, string> = {
@@ -30,6 +30,7 @@ export function Layout({ variant }: { variant: 'reader' | 'single' }) {
   const connectivity = useConnectivity()
   const { pathname } = useLocation()
   const notice = useSyncExternalStore(subscribeQueue, getNotice) // 補送離線標記時的衝突、放棄
+  useSyncExternalStore(subscribeSync, getSyncVersion) // 背景同步寫回 localStorage 時觸發重繪
   return (
     <AppShell
       brand="晨報"

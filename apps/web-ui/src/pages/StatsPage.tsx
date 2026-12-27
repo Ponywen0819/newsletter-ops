@@ -30,7 +30,7 @@ function Table({ label, rows }: { label: string; rows: StatRow[] }) {
               <th scope="row">{r.name}</th>
               <td>{r.pos}</td>
               <td>{r.neg}</td>
-              <td>{Math.round((100 * r.pos) / (r.pos + r.neg))}%</td>
+              <td>{r.pos + r.neg > 0 ? Math.round((100 * r.pos) / (r.pos + r.neg)) : 0}%</td>
             </tr>
           ))}
         </tbody>

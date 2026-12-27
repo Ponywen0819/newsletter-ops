@@ -21,12 +21,33 @@ export type Queue = Record<string, Pending>
 
 let queue: Queue = load()
 let notice = ''
+let flushing: Promise<number> | null = null
+let patchChain: Promise<void> = Promise.resolve()
 const listeners = new Set<() => void>()
+
+const VALID_MARK = (v: unknown): v is Mark => v === '' || v === '+' || v === '-'
 
 function load(): Queue {
   try {
-    const q: unknown = JSON.parse(localStorage.getItem(KEY) ?? '{}')
-    return q && typeof q === 'object' ? (q as Queue) : {}
+    const raw: unknown = JSON.parse(localStorage.getItem(KEY) ?? '{}')
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {}
+    const clean: Queue = {}
+    for (const [uid, val] of Object.entries(raw as Record<string, unknown>)) {
+      const p = val as Partial<Pending> | null
+      if (
+        p &&
+        typeof p === 'object' &&
+        VALID_MARK(p.mark) &&
+        VALID_MARK(p.before) &&
+        typeof p.at === 'number' &&
+        Number.isFinite(p.at) &&
+        typeof p.tries === 'number' &&
+        Number.isFinite(p.tries)
+      ) {
+        clean[uid] = { mark: p.mark, before: p.before, at: p.at, tries: p.tries }
+      }
+    }
+    return clean
   } catch {
     return {}
   }
@@ -63,8 +84,16 @@ export function enqueue(uid: string, mark: Mark, before: Mark): void {
   commit(mark === first ? rest : { ...rest, [uid]: { mark, before: first, at: Date.now(), tries: 0 } })
 }
 
-/** 改寫本機副本（today、單日晨報）裡這則的標記，離線重開也看得到。保留原本的 headers（含 ETag）。 */
-export async function patchCopies(uid: string, mark: Mark): Promise<void> {
+type CachedPayload = { marks?: Record<string, Mark>; fallback?: { marks?: Record<string, Mark> } }
+
+function applyMark(marks: Record<string, Mark> | undefined, uid: string, mark: Mark): Record<string, Mark> {
+  const next = { ...marks }
+  if (mark) next[uid] = mark
+  else delete next[uid]
+  return next
+}
+
+async function doPatchCopies(uid: string, mark: Mark): Promise<void> {
   if (typeof caches === 'undefined') return
   try {
     const cache = await caches.open(API_CACHE)
@@ -73,25 +102,54 @@ export async function patchCopies(uid: string, mark: Mark): Promise<void> {
       const res = await cache.match(req)
       const text = res ? await res.text() : ''
       if (!res || !text.includes(uid)) continue
-      const payload = JSON.parse(text) as { marks?: Record<string, Mark> }
-      const marks = { ...payload.marks }
-      if (mark) marks[uid] = mark
-      else delete marks[uid]
-      await cache.put(req, new Response(JSON.stringify({ ...payload, marks }), { headers: res.headers }))
+      const payload = JSON.parse(text) as CachedPayload
+      const updated: CachedPayload = { ...payload, marks: applyMark(payload.marks, uid, mark) }
+      if (payload.fallback && typeof payload.fallback === 'object') {
+        updated.fallback = { ...payload.fallback, marks: applyMark(payload.fallback.marks, uid, mark) }
+      }
+      const headers = new Headers(res.headers)
+      headers.delete('content-length')
+      await cache.put(req, new Response(JSON.stringify(updated), { headers }))
     }
   } catch {
     // 改不了副本只影響離線重開時的顯示
   }
 }
 
+/** 改寫本機副本（today、單日晨報）裡這則的標記，序列化執行避免多 uid 互相覆蓋。保留 ETag。 */
+export function patchCopies(uid: string, mark: Mark): Promise<void> {
+  patchChain = patchChain.then(() => doPatchCopies(uid, mark))
+  return patchChain
+}
+
+/** 衝突或放棄時移除對應副本的 ETag，讓下一次 sync 強制向伺服器取回正確標記而非拿 304。 */
+async function stripCopyEtags(uids: string[]): Promise<void> {
+  if (!uids.length || typeof caches === 'undefined') return
+  try {
+    const cache = await caches.open(API_CACHE)
+    for (const req of await cache.keys()) {
+      if (!/^\/api\/(today|reports\/.+)$/.test(new URL(req.url).pathname)) continue
+      const res = await cache.match(req)
+      const text = res ? await res.text() : ''
+      if (!res || !uids.some((u) => text.includes(u))) continue
+      const headers = new Headers(res.headers)
+      headers.delete('etag')
+      headers.delete('content-length')
+      await cache.put(req, new Response(text, { headers }))
+    }
+  } catch {
+    // ignore
+  }
+}
+
 const fatal = (e: unknown) => e instanceof ApiError && e.status >= 400 && e.status < 500 && e.status !== 401 && e.status !== 403
 
-/** 補送整個佇列。連不上或登入逾時就整個保留；回傳這次送出的筆數。 */
-export async function flush(): Promise<number> {
+async function runFlush(): Promise<number> {
   if (!Object.keys(queue).length || (await check(true)) !== 'ok') return 0
   let sent = 0
   let conflicts = 0
   let dropped = 0
+  const staleUids: string[] = []
   for (const [uid, item] of Object.entries(queue)) {
     try {
       const server = await api.feedbackTarget(uid)
@@ -99,18 +157,25 @@ export async function flush(): Promise<number> {
       if (server.mark === item.before) {
         await api.feedback(uid, item.mark)
         sent++
-      } else conflicts++
+      } else {
+        conflicts++
+        staleUids.push(uid)
+      }
     } catch (e) {
       if (!fatal(e) && item.tries + 1 < MAX_TRIES) {
         if ((await check(true)) !== 'ok') break // 途中斷線或登入逾時：剩下的原封不動
-        commit({ ...queue, [uid]: { ...item, tries: item.tries + 1 } })
+        if (queue[uid] === item) commit({ ...queue, [uid]: { ...item, tries: item.tries + 1 } })
         continue
       }
       dropped++
+      staleUids.push(uid)
     }
-    const { [uid]: _done, ...rest } = queue
-    commit(rest)
+    if (queue[uid] === item) {
+      const { [uid]: _done, ...rest } = queue
+      commit(rest)
+    }
   }
+  if (staleUids.length) await stripCopyEtags(staleUids)
   const parts = [
     conflicts && `${conflicts} 則標記在其他地方已經改過，以那邊為準`,
     dropped && `${dropped} 則標記補送失敗，已放棄`,
@@ -119,8 +184,19 @@ export async function flush(): Promise<number> {
   return sent
 }
 
+/** 補送整個佇列（單飛鎖防止併發假衝突）。連不上或登入逾時就整個保留；回傳這次送出的筆數。 */
+export function flush(): Promise<number> {
+  if (flushing) return flushing
+  flushing = runFlush().finally(() => {
+    flushing = null
+  })
+  return flushing
+}
+
 /** 測試用 */
 export function resetQueue(): void {
   queue = load()
   notice = ''
+  flushing = null
+  patchChain = Promise.resolve()
 }

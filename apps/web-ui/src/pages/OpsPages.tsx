@@ -90,6 +90,7 @@ function useOpsStatus() {
   const load = useRef<() => void>(() => {})
   useEffect(() => {
     let live = true
+    let seq = 0
     let timer = 0
     const next = (busy: boolean) => {
       window.clearTimeout(timer)
@@ -98,15 +99,16 @@ function useOpsStatus() {
     function run() {
       window.clearTimeout(timer)
       if (document.visibilityState === 'hidden') return // 回到前景時由 visibilitychange 接著問
+      const req = ++seq
       api.ops.status().then(
         (s) => {
-          if (!live) return
+          if (!live || req !== seq) return
           setStatus(s)
           setError(undefined)
           next(isBusy(s))
         },
         (e: unknown) => {
-          if (!live) return
+          if (!live || req !== seq) return
           setError(e instanceof Error ? e : new Error(String(e)))
           next(false)
         },

@@ -9,6 +9,9 @@ const RECORD_KEY = 'offline-sync' // localStorage：關掉 App 再離線開啟�
 const PERSIST_KEY = 'storage-persist-asked'
 const PERIODIC_MS = 12 * 60 * 60_000 // 背景同步的最短間隔；實際頻率由瀏覽器依使用情況決定
 
+const syncListeners = new Set<() => void>()
+let syncVersion = 0
+
 export function lastSync(): SyncRecord | null {
   try {
     const rec: unknown = JSON.parse(localStorage.getItem(RECORD_KEY) ?? 'null')
@@ -18,12 +21,23 @@ export function lastSync(): SyncRecord | null {
   }
 }
 
+export function getSyncVersion(): number {
+  return syncVersion
+}
+
+export function subscribeSync(notify: () => void): () => void {
+  syncListeners.add(notify)
+  return () => syncListeners.delete(notify)
+}
+
 function saveRecord(rec: SyncRecord): void {
   try {
     localStorage.setItem(RECORD_KEY, JSON.stringify(rec))
   } catch {
     // 私密視窗、被封鎖的儲存空間：橫幅退回不帶時間的文字
   }
+  syncVersion++
+  syncListeners.forEach((l) => l())
 }
 
 /** service worker 在背景同步過的話，紀錄只在 cache 裡：比 localStorage 的新就搬過來。 */

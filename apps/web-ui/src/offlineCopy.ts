@@ -32,7 +32,9 @@ async function store(cache: Cache, path: string): Promise<Response | null> {
   const etag = old?.headers.get('ETag')
   const res = await fetch(path, { cache: 'no-store', redirect: 'manual', headers: etag ? { 'If-None-Match': etag } : {} })
   if (res.status === 304 && old) return old
-  if (!res.ok || res.redirected) return null
+  if (!res.ok || res.redirected || res.type === 'opaqueredirect') return null
+  const ctype = (res.headers.get('content-type') ?? '').toLowerCase()
+  if (ctype && !ctype.includes('application/json')) return null
   await cache.put(path, res.clone())
   return res
 }
