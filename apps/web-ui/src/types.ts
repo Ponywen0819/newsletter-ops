@@ -100,10 +100,33 @@ export interface StatRow {
   neg: number
 }
 
+export interface SourceHealthRow {
+  name: string
+  status: 'failing' | 'degraded' | 'silent' | 'low_snr' | 'healthy'
+  runs: number
+  fetched: number
+  curated: number
+  dropped: number
+  errors: number
+  consecutive_errors: number
+  last_error: string
+  curated_rate: number
+  pos: number
+  neg: number
+  approval_rate: number | null
+}
+
+export interface InterestDrift {
+  suggest_boost: { term: string; pos: number; neg: number; rate: number }[]
+  noisy_keywords: { keyword: string; pos: number; neg: number; rate: number }[]
+}
+
 /** GET /api/feedback-stats：依來源／主題／關鍵字的正負面則數，則數多的在前 */
 export interface FeedbackStats {
   total: number
   groups: { source: StatRow[]; topic: StatRow[]; keyword: StatRow[] }
+  drift?: InterestDrift
+  source_health?: SourceHealthRow[]
 }
 
 /** GET /api/search?q=：含 q 的行（純文字），新到舊；超過上限時 truncated */

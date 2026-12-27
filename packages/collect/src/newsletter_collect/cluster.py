@@ -19,9 +19,10 @@ import sys
 from typing import Callable
 
 from newsletter_collect import enrich as enrich_mod
-from newsletter_shared import metrics
+from newsletter_shared import ROOT, metrics, semantic
 
-DEFAULTS = {"enabled": True, "pool": 300, "per_story": 6, "min_new": 3, "new_stories": 3}
+DEFAULTS = {"enabled": True, "pool": 300, "per_story": 6, "min_new": 3, "new_stories": 3,
+            "semantic_threshold": 0.78}
 SUMMARY = 100  # 給模型看的摘要長度（字元）：標題常常看不出是哪件事
 KEEP = ("uid", "title", "url", "source", "topic", "published", "summary", "origin", "query")
 
@@ -72,11 +73,12 @@ def _brief(item: dict, key: str) -> dict:
 class _Groups:
     """收錄項目的分組（union-find），每組帶自己的 coverage；fresh 是只有 pool 報導的新事件。"""
 
-    def __init__(self, items: list[dict]) -> None:
+    def __init__(self, items: list[dict], aliases: dict[str, tuple[str, str]] | None = None) -> None:
         self.parent = {i["uid"]: i["uid"] for i in items}
         self.coverage: dict[str, list[dict]] = {}
         self.fresh: list[list[dict]] = []
         self.used = set(self.parent)  # 已經有歸屬的 uid（收錄項目與已掛上的 coverage）
+        self.aliases = aliases or {}
 
     def root(self, uid: str) -> str:
         while self.parent[uid] != uid:
@@ -137,10 +139,12 @@ def _apply(reply: dict, picked: dict[str, dict], offered: dict[str, dict], group
     return rejected
 
 
-def _offer(items: list[dict], pool: list[dict], limit: int, taken: set[str]) -> tuple[dict, dict]:
+def _offer(items: list[dict], pool: list[dict], limit: int, taken: set[str],
+           aliases: dict[str, tuple[str, str]] | None = None) -> tuple[dict, dict]:
     picked = {f"p{n}": i for n, i in enumerate(items)}
     urls = {i["url"] for i in items}
-    fresh = [i for i in pool if i["uid"] not in taken and i["url"] not in urls][:limit]
+    candidates = [i for i in pool if i["uid"] not in taken and i["url"] not in urls]
+    fresh = semantic.prioritize_pool(items, candidates, limit, aliases=aliases)
     return picked, {f"c{n}": i for n, i in enumerate(fresh)}
 
 
@@ -162,8 +166,27 @@ def _seed(items: list[dict], groups: _Groups) -> int:
     return sum(len(c) for c in groups.coverage.values())
 
 
+def _seed_semantic(items: list[dict], pool: list[dict], groups: _Groups, cfg: dict) -> int:
+    """高相似度跨來源預配對：直接掛成 coverage，省下 LLM token 也補捉跨語言同事件。"""
+    threshold = float(cfg.get("semantic_threshold", 0.78))
+    if not threshold or not items or not pool:
+        return 0
+    urls = {i["url"] for i in items}
+    candidates = [i for i in pool if i["uid"] not in groups.used and i["url"] not in urls]
+    matched = 0
+    for picked_uid, cand, _sim in semantic.match_pool_to_picked(
+        items, candidates, threshold=threshold, aliases=groups.aliases
+    ):
+        if cand["uid"] in groups.used:
+            continue
+        groups.used.add(cand["uid"])
+        groups.add(picked_uid, [cand])
+        matched += 1
+    return matched
+
+
 def _model(ask: Ask, items: list[dict], pool: list[dict], groups: _Groups, cfg: dict) -> dict:
-    picked, offered = _offer(items, pool, cfg["pool"], groups.used)
+    picked, offered = _offer(items, pool, cfg["pool"], groups.used, aliases=groups.aliases)
     payload = {"picked": [_brief(i, k) for k, i in picked.items()],
                "pool": [_brief(i, k) for k, i in offered.items()]}
     prompt = PROMPT.format(per_story=cfg["per_story"], min_new=cfg["min_new"], new_max=cfg["per_story"] + 1,
@@ -222,8 +245,10 @@ def cluster(items: list[dict], pool: list[dict], config: dict, ask: Ask | None =
     新事件的代表報導會附加到 items 尾端（origin: "cluster"）。
     story：{"id", "uids"（收錄項目，依 rank）, "coverage"（別家報導，已補原文）}。"""
     cfg = {**DEFAULTS, **config.get("stories", {})}
-    groups = _Groups(items)
-    stats: dict = {"seeded": _seed(items, groups), "error": None, "rejected": 0}
+    groups = _Groups(items, aliases=semantic.load_aliases(ROOT))
+    seeded = _seed(items, groups)
+    sem_seeded = _seed_semantic(items, pool, groups, cfg)
+    stats: dict = {"seeded": seeded, "semantic_seeded": sem_seeded, "error": None, "rejected": 0}
     ask = ask if ask is not None else (model_ask() if cfg["enabled"] and items else None)
     if ask is not None:
         stats.update(_model(ask, items, pool, groups, cfg))

@@ -131,6 +131,7 @@ GET_ROUTES: dict[str, Callable[[Site, Query], dict]] = {
     "/api/ops": lambda site, _q: site.ops.status(),
     "/api/ops/config": lambda site, _q: site.ops.config(),
     "/api/ops/metrics": lambda site, q: site.ops.metrics(_param(q, "days", "14"), _param(q, "all", "0")),
+    "/api/ops/source-health": lambda site, q: site.reports.source_health_payload(_param(q, "days", "30")),
     "/api/search": lambda site, q: site.reports.search(_param(q, "q")),
     # 知識圖譜（唯讀）
     "/api/kg/entities": lambda site, q: site.kg.entities(_param(q, "q")),

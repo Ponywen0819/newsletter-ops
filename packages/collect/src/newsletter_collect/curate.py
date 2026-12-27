@@ -16,7 +16,7 @@ import sys
 from datetime import datetime, timedelta, timezone
 from difflib import SequenceMatcher
 
-from newsletter_shared import ROOT, atomic, feedback, lock
+from newsletter_shared import ROOT, atomic, feedback, lock, semantic, state_store
 
 STATE = ROOT / "state" / "seen.json"
 FEEDBACK = ROOT / "state" / "feedback.jsonl"
@@ -63,9 +63,16 @@ def _seen_lock():
 
 
 def load_seen(retention_days: int = 30) -> dict:
+    cutoff = (datetime.now(timezone.utc) - timedelta(days=retention_days)).isoformat()
+    if state_store.use_postgres(STATE, ROOT / "state" / "seen.json"):
+        try:
+            pg_seen = state_store.read_seen(cutoff)
+            if pg_seen:
+                return pg_seen
+        except Exception as exc:
+            print(f"[curate] Postgres state_seen 讀取失敗，退回檔案：{exc}", file=sys.stderr)
     if not STATE.exists():
         return {}
-    cutoff = (datetime.now(timezone.utc) - timedelta(days=retention_days)).isoformat()
     try:
         with lock.locked(_seen_lock()):
             raw = STATE.read_text(encoding="utf-8")
@@ -78,6 +85,12 @@ def load_seen(retention_days: int = 30) -> dict:
 def save_seen(seen: dict) -> None:
     with lock.locked(_seen_lock()):
         atomic.write_text(STATE, json.dumps(seen, ensure_ascii=False, indent=0))
+    if state_store.use_postgres(STATE, ROOT / "state" / "seen.json"):
+        try:
+            cutoff = (datetime.now(timezone.utc) - timedelta(days=30)).isoformat()
+            state_store.upsert_seen(seen, cutoff=cutoff)
+        except Exception as exc:
+            print(f"[curate] Postgres state_seen 同步失敗（檔案已寫入）：{exc}", file=sys.stderr)
 
 
 def in_window(item: dict, default_hours: int) -> bool:
@@ -398,31 +411,50 @@ def mark_seen(uids: list[str]) -> None:
         atomic.write_text(STATE, json.dumps(seen, ensure_ascii=False, indent=0))
 
 
-def source_boosts(config: dict) -> dict[str, float]:
+def _read_feedback_rows() -> dict[str, dict]:
+    if not FEEDBACK.exists():
+        return {}
+    with lock.locked(FEEDBACK):
+        return feedback.read_feedback(FEEDBACK)
+
+
+def source_boosts(config: dict, rows: dict[str, dict] | None = None) -> dict[str, float]:
     """來源 → rank 倍率，依網頁／報告上的回饋。p＝(正＋prior)/(總＋2·prior)，倍率＝1＋2·strength·(p−0.5)，
     範圍 1±strength；prior 讓少量回饋動得很少（預設 10 個 + 是 ×1.1、200 個 - 是 ×0.81）。strength 0 關閉。"""
     cfg = config.get("feedback_ranking", {})
     strength, prior = cfg.get("strength", 0.2), cfg.get("prior", 5)
-    if not strength or not FEEDBACK.exists():
+    if not strength:
         return {}
-    with lock.locked(FEEDBACK):
-        rows = feedback.read_feedback(FEEDBACK)
+    rows = _read_feedback_rows() if rows is None else rows
+    if not rows:
+        return {}
     return {name: round(1 + 2 * strength * ((pos + prior) / (pos + neg + 2 * prior) - 0.5), 3)
             for name, (pos, neg) in feedback.stats(rows)["source"].items()}
 
 
 def scored(items: list[dict], config: dict, seen: dict) -> list[dict]:
-    """時間窗內、沒報過的，就地加上 relevance、rank、matched_keywords（與回饋加權）。"""
+    """時間窗內、沒報過的，就地加上 relevance、rank、matched_keywords（與來源／語意回饋加權）。"""
     default_hours = config.get("lookback_hours", 24)
     fresh = [i for i in items if in_window(i, default_hours) and i["uid"] not in seen]
-    boosts = source_boosts(config)
+    rows = _read_feedback_rows()
+    boosts = source_boosts(config, rows)
+    fb_cfg = config.get("feedback_ranking", {})
+    sem_strength = float(fb_cfg.get("semantic_strength", 0.15))
+    sem_prior = float(fb_cfg.get("semantic_prior", 8.0))
+    aliases = semantic.load_aliases(ROOT) if (sem_strength and rows) else {}
+    profile = semantic.build_profile(rows, aliases=aliases) if (sem_strength and rows) else None
     for item in fresh:
         item.pop("venue", None)
         item.pop("feedback_boost", None)
+        item.pop("semantic_boost", None)
         item["relevance"], item["rank"], item["matched_keywords"] = score(
             item, config.get("keywords", {}), config.get("arxiv_venues", {}))
         if (b := boosts.get(item.get("source", ""), 1.0)) != 1.0:
             item["rank"], item["feedback_boost"] = round(item["rank"] * b, 2), b
+        if profile is not None:
+            sb = semantic.preference_boost(profile, item, strength=sem_strength, prior=sem_prior, aliases=aliases)
+            if sb != 1.0:
+                item["rank"], item["semantic_boost"] = round(item["rank"] * sb, 2), sb
     return fresh
 
 

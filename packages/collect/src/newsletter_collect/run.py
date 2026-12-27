@@ -14,6 +14,7 @@ import argparse
 import json
 import re
 import sys
+from collections import Counter
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from zoneinfo import ZoneInfo
@@ -24,8 +25,7 @@ from newsletter_collect import enrich as enrich_mod
 from newsletter_collect import fetch as fetch_mod
 from newsletter_collect import search as search_mod
 from newsletter_collect import sources as sources_mod
-from newsletter_shared import atomic, metrics
-from newsletter_shared import DEFAULT_TZ, ROOT, today
+from newsletter_shared import DEFAULT_TZ, ROOT, atomic, metrics, source_health, today
 
 
 INTERESTS = ROOT / "config" / "interests.md"
@@ -202,6 +202,20 @@ def collect(raw: list[dict], errors: list, config: dict, stamp: str, no_search: 
     }
     curated_path.parent.mkdir(parents=True, exist_ok=True)
     atomic.write_text(curated_path, json.dumps(payload, ensure_ascii=False, indent=2))
+    err_map: dict[str, str] = {}
+    for err in errors:
+        if isinstance(err, str) and ":" in err:
+            src_name, msg = err.split(":", 1)
+            err_map[src_name.strip()] = msg.strip()
+    source_health.record_run(
+        stamp,
+        fetched=Counter(i.get("source", "") for i in raw if i.get("source")),
+        curated=Counter(i.get("source", "") for i in ranked if i.get("source")),
+        dropped=Counter(i.get("source", "") for i in dropped if i.get("source")),
+        errors=err_map,
+        all_sources=[s["name"] for s in config.get("sources") or [] if isinstance(s, dict) and s.get("name")],
+        path=ROOT / "state" / "source_health.jsonl",
+    )
     print(f"[curate] 收錄 {len(ranked)} 則 → {curated_path}", file=sys.stderr)
 
 

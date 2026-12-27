@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import Callable, Generic, TypeVar
 
 from newsletter_shared import asks as shared_asks
-from newsletter_shared import feedback, kg_flags, lock, report_data
+from newsletter_shared import feedback, kg_flags, lock, report_data, semantic, source_health
 from newsletter_shared import today as shared_today
 
 from .errors import ApiError, NotFound
@@ -261,8 +261,31 @@ class Reports:
                             return {"q": q, "results": results[:SEARCH_LIMIT], "truncated": True}
         return {"q": q, "results": results, "truncated": False}
 
+    def _config_json(self) -> dict:
+        try:
+            data = json.loads((self.root / "config" / "config.json").read_text(encoding="utf-8"))
+            return data if isinstance(data, dict) else {}
+        except (OSError, ValueError):
+            return {}
+
+    def source_health_payload(self, days: str = "30") -> dict:
+        try:
+            span = int(days)
+        except ValueError:
+            raise ApiError(HTTPStatus.BAD_REQUEST, "days 必須是整數") from None
+        if not 1 <= span <= 365:
+            raise ApiError(HTTPStatus.BAD_REQUEST, "days 必須在 1–365 之間")
+        rows = self._feedback_rows()
+        summary = source_health.summarize(
+            self.root / "state" / "source_health.jsonl",
+            feedback_rows=rows,
+            days=span,
+            today_str=self.today(),
+        )
+        return {"days": span, "sources": summary}
+
     def feedback_stats(self) -> dict:
-        """newsletter-feedback --stats 的網頁版：依來源／主題／關鍵字的正負面則數，則數多的在前。"""
+        """newsletter-feedback --stats 的網頁版：依來源／主題／關鍵字的正負面則數，並附興趣漂移與來源健康度。"""
         rows = self._feedback_rows()
         groups = {group: [{"name": name, "pos": pos, "neg": neg}
                           for name, (pos, neg) in sorted(counts.items(), key=lambda kv: (-sum(kv[1]), kv[0]))]
@@ -275,7 +298,20 @@ class Reports:
             if isinstance(topic, str) and topic
         )
         asked = [{"name": name, "count": count} for name, count in sorted(asked_counts.items(), key=lambda kv: (-kv[1], kv[0]))]
-        return {"total": sum(1 for r in rows.values() if r.get("mark") in feedback.VALID_MARKS), "groups": groups, "asked": asked}
+        drift = semantic.interest_drift(rows, self._config_json(), aliases=semantic.load_aliases(self.root))
+        health = source_health.summarize(
+            self.root / "state" / "source_health.jsonl",
+            feedback_rows=rows,
+            days=30,
+            today_str=self.today(),
+        )
+        return {
+            "total": sum(1 for r in rows.values() if r.get("mark") in feedback.VALID_MARKS),
+            "groups": groups,
+            "asked": asked,
+            "drift": drift,
+            "source_health": health,
+        }
 
     def _find_report(self, uid: str) -> str | None:
         """含有這個 uid 的最新一份報告（日期）。"""
