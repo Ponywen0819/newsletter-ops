@@ -50,7 +50,7 @@ registerRoute(
 addRoute()
 
 // 只快取 today／reports，網路優先、只存 200 且為 JSON（排除 offlineCopy.ts 的 cache: 'no-store' 同步請求，免得誤回舊快取）。
-// session、端點健康、feedback、heartbeat 絕不能進快取。
+// 端點健康、feedback、heartbeat、ops 絕不能進快取。
 registerRoute(
   ({ request, sameOrigin, url }) =>
     sameOrigin &&

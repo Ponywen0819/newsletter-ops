@@ -6,8 +6,8 @@ import { App } from './App'
 import { mockFetch } from './test/fetchMock'
 import { report, UID_A } from './test/fixtures'
 
-function open(path: string, routes: Parameters<typeof mockFetch>[0], local = false) {
-  const net = mockFetch({ 'GET /api/session': () => ({ json: { local } }), ...routes })
+function open(path: string, routes: Parameters<typeof mockFetch>[0]) {
+  const net = mockFetch(routes)
   render(
     <MemoryRouter initialEntries={[path]}>
       <App />
@@ -129,18 +129,18 @@ describe('路由', () => {
     [{ exit_code: 3, trigger: 'schedule' }, null], // 30 分鐘後會自動重跑：不叫人手動
     [{ exit_code: 3, trigger: 'retry' }, ['到維運頁重跑', '/ops']],
     [{ exit_code: 5, trigger: 'schedule' }, null], // 端點設定問題：沒有網頁入口，只有文字說明
-  ])('/ 產生失敗的處理入口（本機）%#', async (over, link) => {
+  ])('/ 產生失敗的處理入口 %#', async (over, link) => {
     const run = { started_at: 'a', finished_at: 'b', step: 'collect', ...over }
-    open('/', { 'GET /api/today': () => ({ json: { date: '2026-10-03', latest: null, report: null, marks: {}, run } }) }, true)
+    open('/', { 'GET /api/today': () => ({ json: { date: '2026-10-03', latest: null, report: null, marks: {}, run } }) })
     await screen.findByRole('heading', { name: '2026-10-03 的晨報產生失敗' })
-    await waitFor(() => expect(screen.getByRole('link', { name: '維運' })).toBeInTheDocument()) // session 已經到了
+    expect(screen.getByRole('link', { name: '維運' })).toBeInTheDocument()
     const found = screen.queryAllByRole('link', { name: /重跑/ }).map((a) => [a.textContent, a.getAttribute('href')])
     expect(found).toEqual(link ? [link] : [])
   })
 
   it('exit 5（LLM 端點設定問題）：沒有連結，只有文字說明', async () => {
     const run = { started_at: 'a', finished_at: 'b', step: 'collect', exit_code: 5, trigger: 'schedule' }
-    open('/', { 'GET /api/today': () => ({ json: { date: '2026-10-03', latest: null, report: null, marks: {}, run } }) }, true)
+    open('/', { 'GET /api/today': () => ({ json: { date: '2026-10-03', latest: null, report: null, marks: {}, run } }) })
     await screen.findByRole('heading', { name: '2026-10-03 的晨報產生失敗' })
     expect(screen.getByText(/LLM 端點設定問題，請在主機上處理/)).toBeInTheDocument()
     expect(screen.queryByRole('link', { name: /授權/ })).toBeNull()
@@ -171,10 +171,10 @@ describe('路由', () => {
     expect(await screen.findByRole('heading', { level: 1, name: '每日晨間簡報' })).toBeInTheDocument()
   })
 
-  it('/ 產生失敗：本機給維運頁的連結；提示在整個版面最上面（手機先看到它，不是舊晨報的標題）', async () => {
+  it('/ 產生失敗：給維運頁的連結；提示在整個版面最上面（手機先看到它，不是舊晨報的標題）', async () => {
     const fallback = { date: '2026-10-02', report, marks: {}, prev: null, next: null }
     const run = { trigger: 'retry', started_at: 'a', finished_at: 'b', exit_code: 3, step: 'collect' }
-    open('/', { 'GET /api/today': () => ({ json: { date: '2026-10-03', latest: '2026-10-02', report: null, marks: {}, fallback, run } }) }, true)
+    open('/', { 'GET /api/today': () => ({ json: { date: '2026-10-03', latest: '2026-10-02', report: null, marks: {}, fallback, run } }) })
     const banner = (await screen.findByText('2026-10-03 的晨報產生失敗')).closest('p')!
     expect(await within(banner).findByRole('link', { name: '到維運頁重跑' })).toHaveAttribute('href', '/ops')
     expect(banner.nextElementSibling).toHaveClass('ui-reader') // 在兩欄版面之前
@@ -295,15 +295,19 @@ describe('路由', () => {
     expect(nav.queryByRole('link', { name: '晨報' })).toBeNull()
   })
 
-  it('導覽的「維運」只在本機出現；問不到 session 時當作不是本機', async () => {
-    open('/nope', {}, true)
-    expect(await screen.findByRole('link', { name: '維運' })).toBeInTheDocument()
-  })
-
-  it('後端連不上：session 失敗不影響晨報，只是沒有維運連結', async () => {
-    open('/', { 'GET /api/session': () => ({ status: 502, json: {} }), 'GET /api/today': () => ({ json: { date: '2026-09-28', latest: null, report, marks: {} } }) })
-    expect(await screen.findByRole('heading', { level: 1, name: '每日晨間簡報' })).toBeInTheDocument()
-    expect(screen.queryByRole('link', { name: '維運' })).toBeNull()
+  it('主導覽列統一整合全部功能頁：今日晨報、歷史晨報、知識圖譜、回饋統計、維運', async () => {
+    open('/nope', {})
+    await screen.findByRole('heading', { name: '找不到頁面' })
+    const nav = within(screen.getByRole('navigation'))
+    for (const [label, href] of [
+      ['今日晨報', '/'],
+      ['歷史晨報', '/reports'],
+      ['知識圖譜', '/kg'],
+      ['回饋統計', '/stats'],
+      ['維運', '/ops'],
+    ]) {
+      expect(nav.getByRole('link', { name: label })).toHaveAttribute('href', href)
+    }
   })
 })
 
@@ -434,7 +438,7 @@ describe('版面由路由決定', () => {
       'GET /api/today': () => ({ json: { date: '2026-09-28', latest: '2026-09-28', report, marks: {} } }),
       'GET /api/reports': () => ({ json: { reports: [{ date: '2026-09-28', headline: '某事發生' }] } }),
       'GET /api/reports/2026-09-28': () => ({ json: { date: '2026-09-28', report, marks: {} } }),
-    }, true)
+    })
     const nav = within(await screen.findByRole('navigation'))
     expect(layout()).toBe('reader')
     await userEvent.click(nav.getByRole('link', { name: '歷史晨報' }))
@@ -477,11 +481,11 @@ describe('離線橫幅', () => {
     onLine.mockRestore()
   })
 
-  it('一開始就離線：直接顯示橫幅；導覽與維運連結的判斷不受影響', async () => {
+  it('一開始就離線：直接顯示橫幅；導覽與維運連結照常顯示', async () => {
     const onLine = vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(false)
-    open('/nope', {}, true)
+    open('/nope', {})
     expect(screen.getByText(/離線中/)).toBeInTheDocument()
-    expect(await screen.findByRole('link', { name: '維運' })).toBeInTheDocument()
+    expect(screen.getByRole('link', { name: '維運' })).toBeInTheDocument()
     onLine.mockRestore()
   })
 })
@@ -497,8 +501,7 @@ describe('heartbeat 與快取', () => {
     act(() => void document.dispatchEvent(new Event('visibilitychange'))) // 回到前景：重探，但結果沒變
     await vi.waitFor(() => expect(net.calls.filter((c) => c.path === '/api/heartbeat').length).toBe(2))
     expect(net.calls.filter((c) => c.path === '/api/today')).toHaveLength(1)
-    // session 是載入時問一次的，不在這個測試要看的探測／快取順序裡
-    expect(net.calls.map((c) => c.path).filter((p) => p !== '/api/session')).toEqual([
+    expect(net.calls.map((c) => c.path)).toEqual([
       '/api/heartbeat',
       '/api/today',
       '/api/heartbeat',

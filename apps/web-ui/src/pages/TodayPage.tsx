@@ -4,7 +4,6 @@ import { api, ApiError, AuthExpiredError } from '../api'
 import { Loading, Notice, ReaderShell } from '@ponywen0819/ui-kit'
 import { ReportPanel } from '../components/ReportView'
 import { useDocumentTitle, useFetch, useRecovered } from '../hooks'
-import { useSession } from '../session'
 import type { RunRecord } from '../types'
 
 const RECHECK_MS = 60_000 // 晨報正在產生時多久再問一次（不常駐輪詢：只在這個狀態、頁面在前景時）
@@ -29,10 +28,9 @@ function runNote(run: RunRecord | null | undefined): { title: string; text: stri
 
 const noRetry = (run: RunRecord) => run.trigger === 'retry' || NO_RETRY.has(run.exit_code ?? 0)
 
-/** 執行失敗、不會自動重跑時：本機給維運頁的重跑入口；端點設定問題（exit 5）沒有網頁入口，只能說明。 */
+/** 執行失敗、不會自動重跑時：給維運頁的重跑入口；端點設定問題（exit 5）沒有網頁入口，只能說明。 */
 function FixHint({ run }: { run: RunRecord | null | undefined }) {
-  const local = useSession()?.local
-  if (!local || !run?.finished_at || !run.exit_code || !noRetry(run)) return null
+  if (!run?.finished_at || !run.exit_code || !noRetry(run)) return null
   if (run.exit_code === 5) return <> LLM 端點設定問題，請在主機上處理</>
   return (
     <>

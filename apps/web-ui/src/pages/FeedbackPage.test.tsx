@@ -11,7 +11,6 @@ const target = (mark: Mark = ''): FeedbackTarget => ({ uid: UID, date: '2026-09-
 
 function open(query: string, routes: Parameters<typeof mockFetch>[0] = {}) {
   const net = mockFetch({
-    'GET /api/session': () => ({ json: { local: false } }),
     [`GET /api/feedback/${UID}`]: () => ({ json: target() }),
     ...routes,
   })
@@ -110,7 +109,6 @@ describe('/feedback/<uid>（email 連結的確認頁）', () => {
 
   it('同一則換了 ?v=：回到確認的流程，不沿用上一個選擇的結果', async () => {
     const net = mockFetch({
-      'GET /api/session': () => ({ json: { local: false } }),
       [`GET /api/feedback/${UID}`]: () => ({ json: target() }),
       'POST /api/feedback': (body) => ({ json: body }),
     })
@@ -171,7 +169,6 @@ describe('/feedback/<uid>,<uid>（併了多篇的新聞）', () => {
 
   function openMulti(path: string, routes: Parameters<typeof mockFetch>[0] = {}) {
     const net = mockFetch({
-      'GET /api/session': () => ({ json: { local: false } }),
       [`GET /api/feedback/${A}`]: () => ({ json: targetOf(A, '三星漲價') }),
       [`GET /api/feedback/${B}`]: () => ({ json: targetOf(B, 'Pixel 10a 調漲') }),
       'POST /api/feedback': (body) => ({ json: body }),

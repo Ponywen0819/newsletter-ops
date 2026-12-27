@@ -30,8 +30,8 @@ const status = (over: Partial<OpsStatus> = {}): OpsStatus => ({
   ...over,
 })
 
-function open(path: string, routes: Parameters<typeof mockFetch>[0], local = true) {
-  const net = mockFetch({ 'GET /api/session': () => ({ json: { local } }), ...routes })
+function open(path: string, routes: Parameters<typeof mockFetch>[0]) {
+  const net = mockFetch(routes)
   render(
     <MemoryRouter initialEntries={[path]}>
       <App />
@@ -45,13 +45,6 @@ const opsCalls = (net: ReturnType<typeof mockFetch>) => net.calls.filter((c) => 
 afterEach(() => vi.restoreAllMocks())
 
 describe('/ops', () => {
-  it('非本機：找不到頁面、沒有導覽連結、不碰 /api/ops', async () => {
-    const net = open('/ops', {}, false)
-    expect(await screen.findByRole('heading', { name: '找不到頁面' })).toBeInTheDocument()
-    expect(screen.queryByRole('link', { name: '維運' })).toBeNull()
-    expect(opsCalls(net)).toEqual([])
-  })
-
   it('分頁在背景時不問狀態；回到前景馬上問一次', async () => {
     const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden')
     const net = open('/ops', { 'GET /api/ops': () => ({ json: status() }) })

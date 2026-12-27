@@ -120,7 +120,7 @@ def test_timeout(site: Site) -> None:
         threading.Thread(target=server.serve_forever, daemon=True).start()
         try:
             with socket.create_connection(server.server_address, timeout=5) as sock:
-                sock.sendall(b"GET /api/session HTTP/1.1\r\nHost: x\r\n")  # 標頭沒送完
+                sock.sendall(b"GET /api/heartbeat HTTP/1.1\r\nHost: x\r\n")  # 標頭沒送完
                 t0 = time.monotonic()
                 assert sock.recv(1024) == b"" and time.monotonic() - t0 < 4  # 被關掉，不是等到 client 自己逾時
         finally:
@@ -266,8 +266,9 @@ def test_etag(req, uid_a: str) -> None:
         got, head = req("GET", p), req("HEAD", p)
         assert head[0] == got[0] and head[2] == "" and head[1]["content-length"] == got[1]["content-length"], (p, head)
     assert req("GET", "/api/reports")[1].get("etag") and req("GET", "/api/today")[1].get("etag")
-    assert "etag" not in req("GET", "/api/session")[1]  # 只有同步的對象有
-    for p in ("/", "/api/session", "/api/nope", "/assets/app-abc123.js"):
+    assert "etag" not in req("GET", "/api/heartbeat")[1]  # 只有同步的對象有
+    assert req("GET", "/api/session")[0] == 404  # 已移除前後端分權的 /api/session
+    for p in ("/", "/api/heartbeat", "/api/nope", "/assets/app-abc123.js"):
         assert req("GET", p)[1]["referrer-policy"] == "no-referrer", p
     req("POST", "/api/feedback", {"Content-Type": "application/json"}, {"uid": uid_a, "mark": "+"})
     status, headers, _ = req("GET", path, {"If-None-Match": etag})

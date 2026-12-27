@@ -4,9 +4,7 @@ import { api } from '../api'
 import { EXTERNAL } from '../components/Inline'
 import { Loading } from '@ponywen0819/ui-kit'
 import { useDocumentTitle, useFetch } from '../hooks'
-import { useSession } from '../session'
 import type { MetricsRun, OpsJob, OpsKind, OpsStatus, RunStep, SourceFile } from '../types'
-import { NotFoundPage } from './NotFoundPage'
 
 const STEPS: RunStep[] = ['collect', 'write', 'render', 'send']
 const STEP_LABEL: Record<RunStep, string> = { collect: '蒐集新聞', write: '撰寫報告', render: '排版', send: '寄信' }
@@ -61,12 +59,8 @@ function OpsNav() {
   )
 }
 
-/** /ops* 只服務本機：入口閘門在 Tunnel 那一側回 404，這裡也不畫出來。 */
-function LocalOnly({ title, children }: { title: string; children: ReactNode }) {
-  const session = useSession()
+function OpsShell({ title, children }: { title: string; children: ReactNode }) {
   useDocumentTitle(title)
-  if (!session) return <Loading />
-  if (!session.local) return <NotFoundPage />
   return (
     <>
       <h1>{title}</h1>
@@ -525,9 +519,9 @@ function OpsPanel() {
 
 export function OpsPage() {
   return (
-    <LocalOnly title="維運">
+    <OpsShell title="維運">
       <OpsPanel />
-    </LocalOnly>
+    </OpsShell>
   )
 }
 
@@ -669,9 +663,9 @@ function MetricsPanel() {
 
 export function OpsMetricsPage() {
   return (
-    <LocalOnly title="執行紀錄">
+    <OpsShell title="執行紀錄">
       <MetricsPanel />
-    </LocalOnly>
+    </OpsShell>
   )
 }
 
@@ -774,8 +768,8 @@ function ConfigPanel() {
 
 export function OpsConfigPage() {
   return (
-    <LocalOnly title="設定">
+    <OpsShell title="設定">
       <ConfigPanel />
-    </LocalOnly>
+    </OpsShell>
   )
 }

@@ -28,7 +28,7 @@ services:
     image: ghcr.io/ponywen0819/newsletter-ops-web:${NEWSLETTER_TAG:-latest}
     # 不做身分驗證：不 publish，只讓入口閘門連。閘門由 service-core 的 gateway 提供，它建立 gw-newsletter 網路、
     # 用別名 newsletter-web 連進來；閘門要做到的事見 deploy/README.md「入口閘門的約定」。
-    # 也在 be 網路：維運頁（/ops，閘門只在區網入口放行）呼叫 worker 的 /status、/run、/job
+    # 也在 be 網路：維運頁（/ops）與追問（/api/ask）呼叫 worker 的 /status、/run、/job、/ask
     command: ["newsletter-web", "--host", "0.0.0.0", "--port", "8787"]
     networks:
       gw-newsletter: {aliases: [newsletter-web]}
@@ -79,7 +79,7 @@ volumes:
 
 networks:
   # worker 與 web：/run、/job 會用額度、寄信，閘門碰不到（worker 不在 gw-newsletter）。
-  # web 連得到（維運頁與 /api/ask），所以「誰能觸發」由閘門決定：/ops、/api/ops* 只在區網入口放行。
+  # web 連得到（維運頁與 /api/ask），統一由外層入口閘門（Access／Tailscale／區網）控管誰能連進站點。
   # worker 需要對外抓新聞、寄信與呼叫本地 LLM 端點，所以不設 internal
   be:
   # 閘門 ↔ web：由 service-core 的 gateway 建立（固定名稱與子網），所以 gateway 要先部署；不存在時 compose up 會直接失敗

@@ -19,7 +19,7 @@ worker 容器：每天 08:00 跑每日流程（be 網路，只有 web 連得到�
   非 root 執行，兩邊共用 base 層（使用者、volume 連結）；`config/` 放在各映像最後一層，只改設定時前面的 venv 層不必重建。web 另外帶前端：先用 Node 建置 `apps/web-ui/`，只把 `dist` 帶進映像，
   所以 host 與映像裡都不需要 Node；worker 的寫報告規則在 `packages/writer/prompts/news-digest.md`（純 prompt 檔，經系統提示注入），不再帶 `.claude/` 的 skill。`.dockerignore` 是白名單，前端原始碼、`apps/web-ui/public/`（圖示）與 `packages/*/prompts/` 要放行才進得了 build context。
 - `docker-compose.yml`：`web`、`worker` 兩個服務與 volume。`worker` 跑 `worker`（見 [apps/worker/README.md](../apps/worker/README.md)），
-  它的 `/status`、`/run`、`/job` 不 publish，而且只在 `be` 網路：`/run` 會燒額度、寄信，只有 web 的維運頁（`/ops`，閘門只在區網入口放行）連得到，閘門碰不到 worker。
+  它的 `/status`、`/run`、`/job` 不 publish，而且只在 `be` 網路：`/run` 會燒額度、寄信，只有 web（透過 `/ops` 與 `/api/ask`）連得到，閘門碰不到 worker。
 - **web 不做任何身分驗證**（讀寫都是），誰能連進來全由閘門決定，所以 web 不 publish，只加入 gateway 建立的 `gw-newsletter` 網路（`external: true`，別名 `newsletter-web`）與 `be`。
   不要為了方便 publish web 的 8787，那等於整站不設防。`gw-newsletter` 不存在時 `docker compose up` 會直接失敗：**gateway 要先部署**。
 - 機密放 `.env`（Gmail 帳密、LLM 端點金鑰 `NEWSLETTER_LLM_API_KEY`），只有 `worker` 拿得到，`web` 容器拿不到（web 只讀 worker 寫好的 `state/auth_health.json` 顯示端點健康橫幅）。`TUNNEL_TOKEN` 屬於 gateway，不放這裡。不再有 OAuth token 與 token 檔。
@@ -33,11 +33,12 @@ web 本身沒有登入，安全全靠前面的閘門。閘門的實作在 servic
 
 | 入口 | 閘門必須做到 |
 | --- | --- |
-| 對外（Tunnel） | 身分由 Cloudflare Access 驗，Tunnel 也要開 Enforce Access JWT validation（Access 政策被誤刪時不會整站公開）。<br>`/ops`（含子路徑）改寫成 `/not-found` 再轉給 web（前端顯示「找不到」）；`/api/ops*` 直接回 404 `{"error": "not found"}`；`/api/session` 回 `{"local": false}`（不顯示維運頁）。其餘照轉（`/api/auth-health` 是唯讀的端點健康、沒有機密，不要擋）。 |
-| 區網／VPN（host 的 8788） | 只放行私有位址的來源，`Host` 必須是 IP 或 localhost（擋 DNS rebinding，否則 421），有 `Origin` 的話也要是同一類位址（否則 403）。`/ops` 在這裡。<br>容器網路的位址不能算區網（別的服務會冒充）；只綁 IPv4（IPv6 經 docker-proxy 來源會變成 bridge 閘道）。<br>`proxy_read_timeout` 至少 150 秒：追問（`/api/ask`）是長時間的 SSE 串流，模型還在做事時不要中斷。 |
-| 兩者 | 只有 web 進 `gw-newsletter`；worker 永遠不對閘門開放。路徑比對要擋得住 `//api/ops`、`/api/./ops` 這類寫法。 |
+| 對外（Tunnel） | 身分由 Cloudflare Access 驗，Tunnel 也要開 Enforce Access JWT validation（Access 政策被誤刪時不會整站公開）。<br>控制面板（`/ops`、`/api/ops*`）與晨報已整合在同一個單一站點，通過 Access 驗證後全部路由照轉（`proxy_read_timeout` 至少 150 秒，讓 `/api/ask` SSE 串流不被截斷）。 |
+| 區網／VPN（若有另開入口） | 只放行私有位址來源，`Host` 必須是 IP 或 localhost（擋 DNS rebinding，否則 421），有 `Origin` 時也要是同一類位址（否則 403）。容器網路位址不能算區網；只綁 IPv4；`proxy_read_timeout` 至少 150 秒。 |
+| 兩者 | 只有 web 進 `gw-newsletter`；worker 永遠不對閘門開放。 |
 
-新增會寫入或會觸發 worker 的路由時，先想清楚它該不該在 Tunnel 那一側擋掉；要擋的話 service-core 的站台設定也要改。
+> [!NOTE]
+> 已移除早期「本機區網開 `/ops`、對外 Tunnel 隱藏 `/ops` 與 `/api/session`」的雙面板分權設計；整站統一由外層入口閘門（Cloudflare Access／Tailscale／區網）把關，同步調整 service-core 的 `gateway/nginx/conf.d/newsletter.conf` 即可移除原本攔截 `/ops` 與覆寫 `/api/session` 的規則。
 
 用 Podman 代替 Docker 也行（Debian 13 實測）：`apt install podman-docker docker-compose catatonit nftables aardvark-dns`、`systemctl enable --now podman.socket podman-restart.service`（開機時只會重啟 `restart: always` 的容器，所以 compose 不能用 `unless-stopped`），
 之後照常用 `docker compose`。`catatonit` 給 `init: true` 用，`nftables`、`aardvark-dns` 給 netavark 建網路與容器內 DNS 用。
@@ -84,7 +85,7 @@ docker compose ps        # web、worker 要是 healthy；PORTS 欄是空的（87
 | `docker network inspect gw-newsletter --format '{{range .Containers}}{{.Name}} {{end}}'` | 只有 gateway 的 nginx 與這邊的 web，沒有 worker |
 | 區網另一台 `curl -s -o /dev/null -w '%{http_code}\n' http://<host 的 IP>:8788/ops` | `200`（維運頁） |
 | 同上但 `-H 'Host: evil.example'` | `421`（Host 不是 IP 就拒絕） |
-| 登入 Access 後開 `https://news.example.com/ops` | 「找不到頁面」（404），不是維運的頁面 |
+| 登入 Access 後開 `https://news.example.com/ops` | `200`（整合後的維運頁，可查看排程、執行與設定） |
 | 另一個網路（手機關 Wi-Fi）開 `https://news.example.com` | 先到 Access 登入頁，用你的 email 登入後看到晨報（還沒有報告時是「還沒產出」頁） |
 | **未登入**：`curl -sI https://news.example.com/reports` | `302` 到 `cloudflareaccess.com`（或 `403`），**絕不能是 200** |
 | **未登入**：`curl -s -X POST -H 'Content-Type: application/json' -d '{}' https://news.example.com/api/feedback` | 同上，到不了 `newsletter-web`（它自己會回 400，看到 400 代表 Access 沒擋住） |
@@ -102,9 +103,8 @@ Access 登入逾時後按「有用」會顯示「儲存失敗」，重新整理�
 
 **5. 日常操作**
 
-從區網開 `http://<host 的 IP>:8788/ops`（頁首「維運」）就能做大部分的事：看排程與上次結果、手動執行（可選從哪一步開始）、試抓來源、重建知識圖譜，
-以及最近幾天的耗時與用量、目前的來源與興趣設定（唯讀）。按下去是 web 直接呼叫 worker 的 `/run`、`/job`（見 [worker/README.md](../apps/worker/README.md)）。
-經 Tunnel 從外面連看不到這一頁。指令列的做法：
+從頁首「維運」（`/ops`）就能做大部分的事：看排程與上次結果、手動執行（可選從哪一步開始）、試抓來源、重建知識圖譜，
+以及最近幾天的耗時與用量、目前的來源與興趣設定（唯讀）。按下去是 web 直接呼叫 worker 的 `/run`、`/job`（見 [worker/README.md](../apps/worker/README.md)）。指令列的做法：
 
 ```bash
 docker compose logs -f worker                  # 排程輸出：下次執行時間、開始、結束；失敗時附上 logs/ 的最後 20 行

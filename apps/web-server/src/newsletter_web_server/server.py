@@ -120,14 +120,13 @@ def _record_uid(data: object, field: str, save: Callable[[str, str], dict]) -> d
 
 
 GET_ROUTES: dict[str, Callable[[Site, Query], dict]] = {
-    "/api/session": lambda _site, _q: {"local": True},  # 閘門在對外那一側改回 false（前端據此隱藏只限本機的連結）
     "/api/heartbeat": lambda _site, _q: {"ok": True},
     "/api/today": lambda site, _q: site.reports.today_payload(),
     "/api/reports": lambda site, _q: site.reports.list_payload(),
     "/api/auth-health": lambda site, _q: site.llm_health(),  # LLM 端點健康：所有人都讀得到
     "/api/feedback-stats": lambda site, _q: site.reports.feedback_stats(),
     "/api/asks": lambda site, q: site.asks.history(_param(q, "date")),
-    # 維運（只限本機，由閘門擋）
+    # 維運（與一般頁面整合在同一個站點，統一由外層入口閘門控管存取）
     "/api/ops": lambda site, _q: site.ops.status(),
     "/api/ops/config": lambda site, _q: site.ops.config(),
     "/api/ops/metrics": lambda site, q: site.ops.metrics(_param(q, "days", "14"), _param(q, "all", "0")),
