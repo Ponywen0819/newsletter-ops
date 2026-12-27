@@ -34,8 +34,10 @@ def _validate(feed: dict, origin: str) -> None:
     if ftype not in VALID_TYPES:
         raise SourceConfigError(
             f"{origin}: {name} 的 type={ftype!r} 無效，只接受 {sorted(VALID_TYPES)}")
-    if ftype == "rss" and not feed.get("url"):
-        raise SourceConfigError(f"{origin}: {name} 是 rss 但沒有 url")
+    if ftype == "rss":
+        url = feed.get("url")
+        if not isinstance(url, str) or not url.startswith(("http://", "https://")):
+            raise SourceConfigError(f"{origin}: {name} 是 rss 但沒有合法的 http(s) url")
     if ftype == "arxiv" and not feed.get("query"):
         raise SourceConfigError(f"{origin}: {name} 是 arxiv 但沒有 query")
     try:
@@ -54,6 +56,17 @@ def _validate(feed: dict, origin: str) -> None:
         re.compile(feed.get("skip") or "")
     except (TypeError, re.error) as exc:
         raise SourceConfigError(f"{origin}: {name} 的 skip 不是正規表示式：{exc}") from None
+
+
+def _normalize_feed(defaults: dict, feed: dict, topic: str) -> dict:
+    merged = {**defaults, **feed, "topic": topic}
+    merged["weight"] = float(merged.get("weight", 1.0))
+    if "stale_days" in merged:
+        merged["stale_days"] = int(merged["stale_days"])
+    if "order_boost" in merged:
+        merged["order_boost"] = float(merged["order_boost"])
+    merged.pop("enabled", None)
+    return merged
 
 
 def load_sources(config_dir: Path) -> tuple[list[dict], dict[str, str], list[str]]:
@@ -88,10 +101,7 @@ def load_sources(config_dir: Path) -> tuple[list[dict], dict[str, str], list[str
             if feed.get("enabled", True) is False:
                 notes.append(f"停用：{feed['name']}（{path.name}）")
                 continue
-            merged = {**defaults, **feed, "topic": topic}
-            merged.setdefault("weight", 1.0)
-            merged["weight"] = float(merged["weight"])
-            merged.pop("enabled", None)
+            merged = _normalize_feed(defaults, feed, topic)
 
             key = merged.get("url") or f"arxiv:{merged.get('query')}"
             if key in seen_keys:

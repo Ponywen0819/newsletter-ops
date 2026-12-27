@@ -125,10 +125,11 @@ def _apply(reply: dict, picked: dict[str, dict], offered: dict[str, dict], group
             rejected += lost
         elif len(cover) < cfg["min_new"] or len(groups.fresh) >= cfg["new_stories"]:
             rejected += len(cover)
-        else:  # 新事件：pool 裡夠多家在報，卻一則都沒收錄
+        else:  # 新事件：pool 裡至少 min_new 家不同來源在報，卻一則都沒收錄
             found, lost = _take(cover, offered, groups.used)
             rejected += lost
-            if len(found) >= cfg["min_new"]:
+            distinct_sources = {i.get("source") for i in found if i.get("source")}
+            if len(found) >= cfg["min_new"] and len(distinct_sources) >= cfg["min_new"]:
                 groups.fresh.append(found)
             else:
                 groups.used.difference_update(i["uid"] for i in found)
@@ -174,13 +175,18 @@ def _model(ask: Ask, items: list[dict], pool: list[dict], groups: _Groups, cfg: 
         return {"error": f"{type(exc).__name__}: {exc}"[:300]}
 
 
-def _promote(group: list[dict], rank: dict[str, float], items: list[dict]) -> dict | None:
-    """新事件：原文最長的那篇補進收錄（rank 照它自己的），其餘當 coverage。內容夠的不到兩篇就不成一組。"""
-    if len(group) < 2:
+def _promote(group: list[dict], meta: dict[str, dict], items: list[dict]) -> dict | None:
+    """新事件：原文最長的那篇補進收錄（保留原本的 rank/relevance/matched_keywords），其餘當 coverage。
+    內容夠的不到兩家不同來源就不成一組。"""
+    if len(group) < 2 or len({c.get("source") for c in group if c.get("source")}) < 2:
         return None
     lead = max(group, key=lambda c: enrich_mod.weight(c.get("fulltext") or c.get("summary") or ""))
-    items.append({**lead, "origin": "cluster", "rank": rank.get(lead["uid"], 0), "relevance": 0.0,
-                  "matched_keywords": [], "also_in": sorted({c["source"] for c in group} - {lead["source"]})})
+    orig = meta.get(lead["uid"], {})
+    items.append({**lead, "origin": "cluster", "rank": orig.get("rank", 0),
+                  "relevance": orig.get("relevance", 0.0),
+                  "matched_keywords": orig.get("matched_keywords", []),
+                  "weight": orig.get("weight", 1.0),
+                  "also_in": sorted({c["source"] for c in group} - {lead["source"]})})
     return {"uids": [lead["uid"]], "coverage": [c for c in group if c is not lead], "rank": items[-1]["rank"]}
 
 
@@ -193,7 +199,7 @@ def _stories(items: list[dict], groups: _Groups, config: dict, cfg: dict,
     raw = [(members, _unique(groups.coverage.get(root, []), {i["url"] for i in members}, cfg["per_story"]))
            for root, members in by_root.items()]
     fresh = [_unique(g, set(), cfg["per_story"] + 1) for g in groups.fresh]
-    rank = {i["uid"]: i.get("rank", 0) for g in groups.fresh for i in g}
+    meta = {i["uid"]: i for g in groups.fresh for i in g}
     batch = [c for _, cover in raw for c in cover] + [c for g in fresh for c in g]
     if batch:
         enrich(batch)
@@ -206,7 +212,7 @@ def _stories(items: list[dict], groups: _Groups, config: dict, cfg: dict,
                 "coverage": enough(cover), "rank": max(i.get("rank", 0) for i in members)}
                for members, cover in raw]
     stories = [s for s in stories if len(s["uids"]) > 1 or s["coverage"]]
-    promoted = [s for g in fresh if (s := _promote(enough(g), rank, items))]
+    promoted = [s for g in fresh if (s := _promote(enough(g), meta, items))]
     return stories + promoted, len(batch), len(promoted)
 
 

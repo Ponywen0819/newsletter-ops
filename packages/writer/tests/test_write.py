@@ -45,6 +45,26 @@ def test_no_network_tools():
     assert not {"WebSearch", "WebFetch", "Bash"} & set(TOOLS)  # 上網是 collect 的事；原文不受信任，不給 Bash
 
 
+def test_sandboxed_file_tools(tmp_path):
+    """read_file／write_file 沙盒：不給讀 .env／state/／程式碼，只給寫 reports/<stamp>.md。"""
+    (tmp_path / "data" / "curated").mkdir(parents=True)
+    (tmp_path / "data" / "curated" / "2026-01-01.json").write_text('{"items": []}', encoding="utf-8")
+    (tmp_path / ".env").write_text("SECRET=1", encoding="utf-8")
+    (tmp_path / "state").mkdir()
+    (tmp_path / "state" / "feedback.jsonl").write_text("{}", encoding="utf-8")
+
+    rf = write.read_file_tool(tmp_path)["handler"]
+    wf = write.write_file_tool(tmp_path, "2026-01-01")["handler"]
+    assert '{"items": []}' in rf({"file_path": "data/curated/2026-01-01.json"})
+    assert "拒絕" in rf({"file_path": ".env"})
+    assert "拒絕" in rf({"file_path": "state/feedback.jsonl"})
+    assert "拒絕" in rf({"file_path": "../.env"})
+    assert "拒絕" in wf({"file_path": "config/config.json", "content": "x"})
+    assert "拒絕" in wf({"file_path": "reports/2026-01-02.md", "content": "x"})
+    assert "已寫入" in wf({"file_path": "reports/2026-01-01.md", "content": GOOD})
+    assert (tmp_path / "reports" / "2026-01-01.md").read_text(encoding="utf-8") == GOOD
+
+
 def test_report_check_tool(tmp_path):
     """自訂工具：handler 收 args dict、回字串；報告合格回 ok，缺檔或格式錯回原因。"""
     tool = report_check_tool(tmp_path, "2026-01-01")
@@ -106,7 +126,8 @@ def run_main(setup, monkeypatch, capsys, written: str | None, date: str | None =
         assert token == "" and tag == "writer"  # hermes 沒有 OAuth：token 是空字串，run() 會忽略
         assert not {"allowed_tools", "disallowed_tools", "mcp_servers"} & set(options)  # 不走 SDK 權限與 MCP server
         assert isinstance(system_prompt, str) and system_prompt.strip()  # news-digest 規則經系統提示注入
-        assert isinstance(custom_tools, list) and [ct["name"] for ct in custom_tools] == ["report_check"]
+        assert isinstance(custom_tools, list) and [ct["name"] for ct in custom_tools] == [
+            "report_check", "read_file", "write_file"]
         assert f"今天（{stamp}）" in prompt
         if written is not None:
             (root / "reports" / f"{stamp}.md").write_text(written, encoding="utf-8")

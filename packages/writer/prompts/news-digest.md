@@ -244,9 +244,9 @@ cd ROOT && uv run --locked --project packages/shared newsletter-metrics claude
 
 ### 無人值守執行
 
-`uv run --locked --project packages/writer newsletter-write` 會以 Claude Agent SDK 跑本 skill，沒有人可以回答問題，也看不到對話。
-可用的工具只有 Skill、Read、Write、Edit 與 `report_check`；沒有 Bash（curated JSON 裡的網頁原文不受信任），
-只能寫 `reports/`，讀不到 `state/`。這時：
+`uv run --locked --project packages/writer newsletter-write` 會以 Hermes 本地模型後端跑本規則，沒有人可以回答問題，也看不到對話。
+可用的工具只有沙盒化的 `read_file`、`write_file` 與 `report_check`；沒有 Bash 與網路工具（curated JSON 裡的網頁原文不受信任），
+程式層已強制限制只能寫入 `reports/<date>.md`，讀不到 `.env`、`state/` 或程式碼。這時：
 
 - 第 5 步的格式檢查改呼叫 `report_check` 工具，它和 `newsletter-report-check` 做一樣的檢查：回 `ok` 就是通過，否則照原因修正後再呼叫。
 

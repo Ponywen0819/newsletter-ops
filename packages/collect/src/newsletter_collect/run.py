@@ -61,9 +61,15 @@ def load_config(config_path: Path) -> dict:
 
 
 def prior_uids(path: Path) -> set[str]:
-    """同一天重跑時，當天 curated 上次收錄的 uid；檔案不存在或壞掉就當沒有。"""
+    """同一天重跑時，當天 curated 上次收錄的項目與專題 coverage uid；檔案不存在或壞掉就當沒有。"""
     try:
-        return {i["uid"] for i in json.loads(path.read_text(encoding="utf-8"))["items"]}
+        payload = json.loads(path.read_text(encoding="utf-8"))
+        uids = {i["uid"] for i in payload["items"]}
+        for story in payload.get("stories") or []:
+            for cov in story.get("coverage") or []:
+                if isinstance(cov, dict) and isinstance(cov.get("uid"), str):
+                    uids.add(cov["uid"])
+        return uids
     except (OSError, ValueError, KeyError, TypeError):
         return set()
 
@@ -124,11 +130,27 @@ def gather(raw: list[dict], config: dict, path: Path = POOL, get=None) -> dict:
 
 
 def merge_pool(raw: list[dict], pool: dict[str, dict]) -> list[dict]:
-    """晨報：候選池併進這次抓到的；同一則用池裡的（已經有原文），原文之前失敗的這次再試。"""
-    for item in pool.values():
-        item.pop("fulltext_error", None)
+    """晨報：候選池併進這次抓到的；先過濾超過 POOL_DAYS 的過期項目，同一則保留最新 RSS 欄位並沿用池裡已抓好的原文。"""
+    cutoff = (datetime.now(timezone.utc) - timedelta(days=POOL_DAYS)).isoformat()
+    fresh_pool: dict[str, dict] = {}
+    for uid, item in pool.items():
+        if not isinstance(item, dict):
+            continue
+        pooled_at = item.get("pooled_at")
+        if isinstance(pooled_at, str) and pooled_at < cutoff:
+            continue
+        copy = {k: v for k, v in item.items() if k != "fulltext_error"}
+        fresh_pool[uid] = copy
     fetched = {i["uid"] for i in raw}
-    return [pool.get(i["uid"], i) for i in raw] + [i for u, i in pool.items() if u not in fetched]
+    merged = []
+    for item in raw:
+        pooled = fresh_pool.get(item["uid"])
+        if pooled and "fulltext" in pooled:
+            extras = {k: pooled[k] for k in ("fulltext", "fulltext_note") if k in pooled}
+            merged.append({**item, **extras})
+        else:
+            merged.append(item)
+    return merged + [i for u, i in fresh_pool.items() if u not in fetched]
 
 
 def collect(raw: list[dict], errors: list, config: dict, stamp: str, no_search: bool) -> None:
@@ -179,7 +201,7 @@ def collect(raw: list[dict], errors: list, config: dict, stamp: str, no_search: 
         "stories": stories,  # 放最後：coverage 的原文很長，writer 讀 data/stories/ 那份就好，不必讀到這裡
     }
     curated_path.parent.mkdir(parents=True, exist_ok=True)
-    curated_path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+    atomic.write_text(curated_path, json.dumps(payload, ensure_ascii=False, indent=2))
     print(f"[curate] 收錄 {len(ranked)} 則 → {curated_path}", file=sys.stderr)
 
 

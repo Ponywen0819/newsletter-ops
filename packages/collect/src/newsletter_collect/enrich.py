@@ -86,10 +86,12 @@ def text_of(page: str, paragraphs: bool = True) -> str:
 
 
 def unwall(text: str) -> tuple[str, str | None]:
-    """回傳 (可用的內文, 擋下的原因)。擋板頁整頁不要；付費牆只留牆前面。"""
+    """回傳 (可用的內文, 擋下的原因)。擋板頁整頁不要；付費牆只留牆前面（頁首單獨登入提示若後面還有長文則略過）。"""
     if len(text) <= BLOCKED_MAX and BLOCKED.search(text):
         return "", "被擋：頁面要求開 JavaScript、關掉廣告攔截或驗證身分"
-    if m := PAYWALL.search(text):
+    for m in PAYWALL.finditer(text):
+        if m.start() < 120 and len(text) - m.end() > 800 and "already a subscriber" in m.group(0).lower():
+            continue
         return text[:m.start()].rstrip(), "付費牆"
     return text, None
 
