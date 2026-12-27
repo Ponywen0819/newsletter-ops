@@ -16,60 +16,11 @@
   margin-top: 24px;
   overflow-x: auto;
 }
-.stats-table {
-  width: 100%;
-  border-collapse: collapse;
-  font-size: var(--fs-list);
-}
-.stats-table th,
-.stats-table td {
-  padding: 6px 8px;
-  border-bottom: 1px solid var(--rule);
-  text-align: right;
-  white-space: nowrap;
-}
-.stats-table th:first-child {
-  text-align: left;
-  white-space: normal;
-  overflow-wrap: anywhere;
-}
 .stats-note {
   color: var(--muted);
   font-size: var(--fs-list);
 }
 
-.stats-note {
-  max-width: 44em;
-}
-.stats-table {
-  font-variant-numeric: tabular-nums;
-}
-.stats-table thead th {
-  color: var(--muted);
-  font-size: var(--fs-small);
-  font-weight: 500;
-}
-.stats-table tbody th {
-  font-weight: 500;
-}
-.stats-ratio {
-  display: inline-flex;
-  align-items: center;
-  justify-content: flex-end;
-  gap: 8px;
-}
-.stats-bar {
-  width: 72px;
-  height: 4px;
-  border-radius: 2px;
-  background: var(--border);
-  overflow: hidden;
-}
-.stats-bar > span {
-  display: block;
-  height: 100%;
-  background: var(--link);
-}
 .stats-failing {
   color: var(--danger);
 }
@@ -88,6 +39,8 @@
     align-items: start;
   }
 }
-.stats-pct {
-  min-width: 2.9em;
+/* 來源、關鍵字的名稱可能很長 */
+.stats-group .ui-table th:first-child {
+  white-space: normal;
+  overflow-wrap: anywhere;
 }

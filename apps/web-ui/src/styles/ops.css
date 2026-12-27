@@ -1,69 +1,10 @@
-/* /ops：維運。顏色只用 base.css 的變數，亮暗主題自動跟著換 */
-.ops-nav {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 4px 24px;
-  margin: 8px 0 28px;
-  border-bottom: 1px solid var(--rule);
-}
-.ops-nav a {
-  display: inline-flex;
-  align-items: center;
-  min-height: 40px;
-  color: var(--muted);
-  text-decoration: none;
-  border-bottom: 2px solid transparent;
-  margin-bottom: -1px; /* 選中的底線蓋在分隔線上 */
-}
-.ops-nav a[aria-current='page'] {
-  color: var(--heading);
-  font-weight: 600;
-  border-bottom-color: var(--heading);
-}
+/* /ops：維運。分頁籤、狀態列、資料表在 ui-kit */
 
 .ops-section {
   margin: 0 0 44px;
 }
 .ops-section h2 {
   margin: 0 0 8px;
-}
-
-/* 狀態表：手機 dt 在上、dd 在下；平板以上兩欄（同 .auth-status） */
-.ops-dl {
-  display: grid;
-  gap: 2px 0;
-  margin: 8px 0;
-  font-size: 14px;
-  line-height: 1.5;
-}
-.ops-dl dt {
-  color: var(--muted);
-}
-.ops-dl dd {
-  margin: 0;
-  overflow-wrap: anywhere;
-}
-.ops-dl dd + dt {
-  margin-top: 10px;
-}
-@media (min-width: 768px) {
-  /* 一組一欄：名稱在上、值在下，橫著排 */
-  .ops-dl {
-    grid-template-rows: auto auto;
-    grid-auto-flow: column;
-    grid-auto-columns: max-content;
-    gap: 2px 48px;
-  }
-  .ops-dl dt {
-    font-size: var(--fs-small);
-  }
-  .ops-dl dd {
-    max-width: 26em;
-    font-size: 17px;
-  }
-  .ops-dl dd + dt {
-    margin-top: 0;
-  }
 }
 
 .ops-ok {
@@ -273,40 +214,14 @@
   overflow-wrap: anywhere;
 }
 
-/* 寬表格：在卡片裡水平捲動，頁面本身不會有水平捲軸 */
-.ops-table-wrap {
-  overflow-x: auto;
-  margin: 8px 0 16px;
-}
-.ops-table {
-  width: 100%;
-  border-collapse: collapse;
-  font-size: 13px;
-  font-variant-numeric: tabular-nums;
-  white-space: nowrap;
-}
-.ops-table th,
-.ops-table td {
-  padding: 6px 10px;
-  border-bottom: 1px solid var(--rule);
-  text-align: right;
-}
-.ops-table th[scope='row'],
-.ops-table thead th:first-child {
-  text-align: left;
-}
 /* 執行紀錄欄位多、要水平捲動：日期欄固定在左邊，往右看數字時還對得到是哪一天（來源表的名稱欄長，不固定） */
-.ops-table:not(.ops-feeds) th[scope='row'],
-.ops-table:not(.ops-feeds) thead th:first-child {
+.ops-runs th[scope='row'],
+.ops-runs thead th:first-child {
   position: sticky;
   left: 0;
   z-index: 1;
   background: var(--page);
   box-shadow: inset -1px 0 0 var(--rule);
-}
-.ops-table thead th {
-  color: var(--muted);
-  font-weight: 600;
 }
 .ops-feeds th,
 .ops-feeds td {
@@ -329,8 +244,7 @@ details summary {
 
 @media (pointer: coarse) {
   .ops-btn,
-  .ops-row select,
-  .ops-nav a {
+  .ops-row select {
     min-height: 44px;
   }
 }
@@ -348,14 +262,11 @@ details summary {
 .ops-nil {
   color: var(--border);
 }
-.ops-table tbody th {
-  font-weight: 500;
-}
 /* 同一天的第二次以後：日期淡掉，一天一天看得出分界 */
-.ops-table [data-same-day] th {
+.ops-runs [data-same-day] th {
   color: transparent;
 }
-.ops-table tr:has(+ [data-same-day]) > :is(th, td) {
+.ops-runs tr:has(+ [data-same-day]) > :is(th, td) {
   border-bottom-color: transparent;
 }
 h2 .ops-hint {
