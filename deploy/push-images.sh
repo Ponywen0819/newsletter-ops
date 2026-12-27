@@ -6,11 +6,16 @@ set -euo pipefail
 
 IMAGE=ghcr.io/ponywen0819/newsletter-ops
 ref=${1:-origin/main}
-case "$ref" in
-  origin/main) label=latest ;;
-  v*) label=$ref ;;
-  *) echo "只接受 v* tag（或不給＝origin/main）：$ref" >&2; exit 2 ;;
-esac
+extra_tags=()
+if [ "$ref" = "origin/main" ]; then
+  label=latest
+elif [[ "$ref" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+  label=$ref
+  extra_tags=(-t "${IMAGE}-__TARGET__:latest")
+else
+  echo "只接受 vX.Y.Z tag（或不給＝origin/main）：$ref" >&2
+  exit 2
+fi
 
 cd "$(dirname "$0")/.."
 git fetch --quiet --tags origin
@@ -21,6 +26,10 @@ git archive "$sha" | tar -x -C "$src"
 
 for target in web worker; do
   echo "[push-images] ${IMAGE}-${target}:${label}（sha-${sha:0:7}）" >&2
+  tags=(-t "${IMAGE}-${target}:${label}" -t "${IMAGE}-${target}:sha-${sha}")
+  if [ "${#extra_tags[@]}" -gt 0 ]; then
+    tags+=(-t "${IMAGE}-${target}:latest")
+  fi
   docker buildx build --platform linux/arm64 --target "$target" --push \
-    -t "${IMAGE}-${target}:${label}" -t "${IMAGE}-${target}:sha-${sha}" "$src"
+    "${tags[@]}" "$src"
 done

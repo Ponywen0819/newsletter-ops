@@ -10,7 +10,6 @@
 """
 from __future__ import annotations
 
-import html
 import re
 import sys
 from collections import Counter
@@ -18,7 +17,7 @@ from typing import Callable
 from urllib.parse import urlparse
 
 from newsletter_collect import fetch
-from newsletter_shared import metrics
+from newsletter_shared import metrics, readability
 
 PAPERS = 3
 CHARS = 3000
@@ -73,23 +72,20 @@ def urls_for(item: dict) -> list[str]:
     return [url]
 
 
-def text_of(page: str, paragraphs: bool = True) -> str:
-    """有 <article> 或 <main> 就只取它，否則取 <body>；去掉選單、頁首頁尾這類區塊。
-    paragraphs：優先只接 <p> 段落（分享按鈕、影片提示、相關連結通常不在 <p> 裡）。
-    論文要關掉：arXiv HTML 開頭的作者機構不在 <p> 裡。"""
-    m = MAIN.search(page)
-    body = DROP.sub(" ", m.group(2) if m else re.split(r"<body\b[^>]*>", page, maxsplit=1, flags=re.I)[-1])
-    paras = [t for p in PARA.findall(body) if len(t := html.unescape(fetch.clean_html(p, CHARS))) >= MIN_PARA]
-    if paragraphs and len(text := " ".join(paras)) >= MIN_PARAS_TEXT:
-        return text[:CHARS]
-    return JUNK.sub(" ", html.unescape(fetch.clean_html(JUNK.sub(" ", body), CHARS * 2)))[:CHARS]
+def text_of(page: str, paragraphs: bool = True, url: str = "") -> str:
+    """用 shared.readability 抽乾淨正文（支援 arXiv／GitHub／HN 專用解析與雜訊過濾）。"""
+    if url:
+        return readability.extract_for_url(url, page, max_chars=CHARS, paragraphs=paragraphs)
+    return readability.extract_article(page, max_chars=CHARS, paragraphs=paragraphs)
 
 
 def unwall(text: str) -> tuple[str, str | None]:
-    """回傳 (可用的內文, 擋下的原因)。擋板頁整頁不要；付費牆只留牆前面。"""
+    """回傳 (可用的內文, 擋下的原因)。擋板頁整頁不要；付費牆只留牆前面（頁首單獨登入提示若後面還有長文則略過）。"""
     if len(text) <= BLOCKED_MAX and BLOCKED.search(text):
         return "", "被擋：頁面要求開 JavaScript、關掉廣告攔截或驗證身分"
-    if m := PAYWALL.search(text):
+    for m in PAYWALL.finditer(text):
+        if m.start() < 120 and len(text) - m.end() > 800 and "already a subscriber" in m.group(0).lower():
+            continue
         return text[:m.start()].rstrip(), "付費牆"
     return text, None
 
@@ -129,7 +125,7 @@ def fetch_one(item: dict, get: Callable[[str], str], partial_min: int) -> None:
     error = None
     for url in urls_for(item):
         try:
-            text, why = unwall(text_of(get(url), paragraphs=not is_paper(item)))
+            text, why = unwall(text_of(get(url), paragraphs=not is_paper(item), url=url))
         except Exception as exc:
             error = str(exc)
             continue

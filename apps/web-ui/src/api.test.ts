@@ -85,16 +85,14 @@ describe('快取讀取：細節', () => {
 })
 
 describe('不經過閘門的請求：行為不變', () => {
-  it('session、端點健康、feedback（GET 與 POST）不探測、不讀快取，連不上時照樣報錯', async () => {
+  it('端點健康、feedback（GET 與 POST）不探測、不讀快取，連不上時照樣報錯', async () => {
     const match = stubCaches({})
     const net = mockFetch({
       'GET /api/heartbeat': () => ({ status: 502, json: {} }),
-      'GET /api/session': () => ({ json: { local: false } }),
       'GET /api/auth-health': () => ({ json: { state: 'unknown', kind: 'unchecked', checked_at: null } }),
       'GET /api/feedback/abc': () => ({ json: { uid: 'abc' } }),
       'POST /api/feedback': () => ({ json: { uid: 'abc', mark: '+' } }),
     })
-    await api.session()
     await api.authHealth()
     await api.feedbackTarget('abc')
     await api.feedback('abc', '+')

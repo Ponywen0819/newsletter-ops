@@ -3,8 +3,7 @@ import { useSyncExternalStore } from 'react'
 import { NavLink, Outlet, useLocation } from 'react-router-dom'
 import type { Status } from '../connectivity'
 import { useConnectivity } from '../hooks'
-import { useSession } from '../session'
-import { lastSync, type SyncRecord } from '../sync'
+import { getSyncVersion, lastSync, subscribeSync, type SyncRecord } from '../sync'
 import { clearNotice, getNotice, subscribeQueue } from '../feedbackQueue'
 
 const BANNER: Record<Exclude<Status, 'ok'>, string> = {
@@ -26,10 +25,10 @@ function copyNote(rec: SyncRecord | null): string {
 
 /** reader：兩欄（頁面自己用 ReaderShell）；single：單欄卡片。由路由指定，載入中與出錯時外框不變。 */
 export function Layout({ variant }: { variant: 'reader' | 'single' }) {
-  const session = useSession()
   const connectivity = useConnectivity()
   const { pathname } = useLocation()
   const notice = useSyncExternalStore(subscribeQueue, getNotice) // 補送離線標記時的衝突、放棄
+  useSyncExternalStore(subscribeSync, getSyncVersion) // 背景同步寫回 localStorage 時觸發重繪
   return (
     <AppShell
       brand="晨報"
@@ -39,8 +38,9 @@ export function Layout({ variant }: { variant: 'reader' | 'single' }) {
             今日晨報
           </NavLink>
           <NavLink to="/reports">歷史晨報</NavLink>
-          {/* /ops 能觸發執行，只服務本機；經 Tunnel 進來的看不到這個連結 */}
-          {session?.local && <NavLink to="/ops">維運</NavLink>}
+          <NavLink to="/kg">知識圖譜</NavLink>
+          <NavLink to="/stats">回饋統計</NavLink>
+          <NavLink to="/ops">維運</NavLink>
         </>
       }
       banners={

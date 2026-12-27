@@ -24,7 +24,7 @@ npx nx run llm:test                                           # tests/ 底下的
 
 | 變數 | 預設 | 說明 |
 | --- | --- | --- |
-| `NEWSLETTER_LLM_BASE_URL` | `http://user-ubuntu:8080/v1` | OpenAI 相容端點的網址 |
+| `NEWSLETTER_LLM_BASE_URL` | `http://127.0.0.1:8080/v1` | OpenAI 相容端點的網址 |
 | `NEWSLETTER_LLM_MODEL` | `Qwen4-35B-A3B` | 模型名 |
 | `NEWSLETTER_LLM_API_KEY` | （無，必填） | 本地伺服器的金鑰；**值不要進版控**（部署放 `.env`，見 [deploy/README.md](../../deploy/README.md)） |
 
@@ -33,11 +33,13 @@ npx nx run llm:test                                           # tests/ 底下的
 
 ## 依賴：hermes-agent 與 ddgs 另行安裝
 
-`hermes-agent` 刻意**不在** `pyproject.toml` 的依賴裡：repo 很大，拖進 `uv lock` 會很慢。部署映像用 git pin 另行裝進 venv：
+`hermes-agent` 刻意**不在** `pyproject.toml` 的依賴裡：repo 很大，拖進 `uv lock` 會很慢。
+此外 `hermes-agent` 僅支援 Python >= 3.14（其依賴皆帶 `python_version >= '3.14'` 標記）且 `setup.py` 禁止建 wheel，
+部署與本機執行請先 shallow fetch 指定 commit 再以 editable 安裝進 venv：
 
 ```bash
-uv pip install "hermes-agent @ git+https://github.com/NousResearch/hermes-agent.git@a6a705983d77be85fa50121eb5f7768f4f6c321d"
-uv pip install ddgs    # DuckDuckGo 搜尋後端，免 API 金鑰
+git clone --depth 1 --revision a6a705983d77be85fa50121eb5f7768f4f6c321d https://github.com/NousResearch/hermes-agent.git /opt/hermes-agent
+uv pip install -e /opt/hermes-agent ddgs   # ddgs 為 DuckDuckGo 搜尋後端，免 API 金鑰
 ```
 
 本模組**延遲 import** hermes（第一次執行時才載入），所以單元測試不裝它也跑得動；沒裝時 `ready()` 回傳 `False`，呼叫端印出安裝提示並以 exit 2 結束。

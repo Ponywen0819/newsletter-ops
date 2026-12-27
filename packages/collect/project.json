@@ -7,7 +7,7 @@
   ],
   "targets": {
     "install": {
-      "command": "uv sync --locked --project {projectRoot}"
+      "command": "uv sync --locked --inexact --project {projectRoot}"
     },
     "test": {
       "command": "uv run --locked --project {projectRoot} pytest -q {projectRoot}"

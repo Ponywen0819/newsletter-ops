@@ -4,7 +4,7 @@ import { useConnectivity } from '../hooks'
 import type { AskErrorKind, AskRecord, AskRequest } from '../types'
 import { useAskState } from './AskContext'
 import { BlockView } from './BlockView'
-import { EXTERNAL } from './Inline'
+import { EXTERNAL, SAFE_HREF } from './Inline'
 
 const MAX_QUESTION_LEN = 1000
 const QUOTE_CHIP_LEN = 80
@@ -54,20 +54,56 @@ export function AskBar({ date }: { date?: string }) {
 
   const [question, setQuestion] = useState('')
   const [open, setOpen] = useState(false)
+  const [seenDate, setSeenDate] = useState(date)
+  const [loadedDate, setLoadedDate] = useState<string | undefined>(undefined)
   const [records, setRecords] = useState<AskRecord[]>([])
   const [historyLoading, setHistoryLoading] = useState(false)
   const [historyError, setHistoryError] = useState('')
   const [pending, setPending] = useState<PendingAsk | null>(null)
   const [httpError, setHttpError] = useState('')
+  if (seenDate !== date) {
+    setSeenDate(date)
+    setLoadedDate(undefined)
+    setRecords([])
+    setHistoryError('')
+    setHistoryLoading(false)
+  }
 
   const textareaRef = useRef<HTMLTextAreaElement>(null)
   const panelBodyRef = useRef<HTMLDivElement>(null)
   const abortRef = useRef<AbortController | null>(null)
-  const historyLoadedRef = useRef(false)
   const lastFocusSeqRef = useRef(0)
 
   // 元件卸載時中止進行中的串流
   useEffect(() => () => abortRef.current?.abort(), [])
+
+  // 面板開啟、網路可用且尚未載入該日期紀錄時抓取（含離線展開後復網自動補載）
+  useEffect(() => {
+    if (!open || offline || !date || loadedDate === date) return
+    let cancelled = false
+    api
+      .asks(date)
+      .then((payload) => {
+        if (cancelled) return
+        setLoadedDate(date)
+        setHistoryError('')
+        setRecords((prev) => {
+          if (!prev.length) return payload.asks
+          const seen = new Set(payload.asks.map((r) => r.id))
+          return [...payload.asks, ...prev.filter((r) => !seen.has(r.id))]
+        })
+      })
+      .catch((err: unknown) => {
+        if (cancelled) return
+        setHistoryError(err instanceof Error ? err.message : '無法載入追問紀錄')
+      })
+      .finally(() => {
+        if (!cancelled) setHistoryLoading(false)
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [open, offline, date, loadedDate])
 
   // 從 Actions 或選取文字按「追問」時，把焦點移到輸入框（聚焦會觸發 onFocus 展開面板）
   useEffect(() => {
@@ -84,32 +120,12 @@ export function AskBar({ date }: { date?: string }) {
     if (open && el && scrollKey) el.scrollTop = el.scrollHeight
   }, [open, scrollKey])
 
-  function ensureHistoryLoaded() {
-    if (historyLoadedRef.current || !date || offline) return
-    historyLoadedRef.current = true
-    setHistoryLoading(true)
-    setHistoryError('')
-    api
-      .asks(date)
-      .then((payload) => {
-        setRecords((prev) => {
-          if (!prev.length) return payload.asks
-          const seen = new Set(payload.asks.map((r) => r.id))
-          return [...payload.asks, ...prev.filter((r) => !seen.has(r.id))]
-        })
-      })
-      .catch((err: unknown) => {
-        historyLoadedRef.current = false
-        setHistoryError(err instanceof Error ? err.message : '無法載入追問紀錄')
-      })
-      .finally(() => {
-        setHistoryLoading(false)
-      })
-  }
-
   function openPanel() {
+    if (!open && !offline && date && loadedDate !== date) {
+      setHistoryLoading(true)
+      setHistoryError('')
+    }
     setOpen(true)
-    ensureHistoryLoaded()
   }
 
   const trimmed = question.trim()
@@ -122,8 +138,7 @@ export function AskBar({ date }: { date?: string }) {
     const reqQuote = quote
     const reqUids = uids
 
-    setOpen(true)
-    ensureHistoryLoaded()
+    openPanel()
     setHttpError('')
     setQuestion('')
     clearQuote?.()
@@ -195,10 +210,13 @@ export function AskBar({ date }: { date?: string }) {
         },
         controller.signal,
       )
-      if (!settled) {
+      if (!settled && abortRef.current === controller) {
         setPending(null)
+        setQuestion(reqQuestion)
+        setHttpError('追問串流意外中斷，請重試')
       }
     } catch (err: unknown) {
+      if (abortRef.current !== controller) return
       setPending(null)
       if (err instanceof DOMException && err.name === 'AbortError') return
       if (err instanceof Error && err.name === 'AbortError') return
@@ -266,11 +284,15 @@ export function AskBar({ date }: { date?: string }) {
                     )}
                     {rec.sources.length > 0 && (
                       <ol className="ask-sources">
-                        {rec.sources.map((src) => (
-                          <li key={src.url}>
-                            <a href={src.url} {...EXTERNAL}>
-                              {src.title}
-                            </a>
+                        {rec.sources.map((src, i) => (
+                          <li key={`${src.url}-${i}`}>
+                            {SAFE_HREF.test(src.url) ? (
+                              <a href={src.url} {...EXTERNAL}>
+                                {src.title}
+                              </a>
+                            ) : (
+                              src.title
+                            )}
                           </li>
                         ))}
                       </ol>

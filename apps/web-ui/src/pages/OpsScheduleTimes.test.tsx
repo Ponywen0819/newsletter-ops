@@ -26,7 +26,7 @@ const status = (worker: Partial<OpsWorker> = {}): OpsStatus => ({
 })
 
 function open(routes: Parameters<typeof mockFetch>[0]) {
-  const net = mockFetch({ 'GET /api/session': () => ({ json: { local: true } }), ...routes })
+  const net = mockFetch(routes)
   render(
     <MemoryRouter initialEntries={['/ops']}>
       <App />

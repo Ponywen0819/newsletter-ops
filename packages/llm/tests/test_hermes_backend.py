@@ -275,3 +275,84 @@ def test_probe_shape(hermes_env, monkeypatch):
 
 def test_usage_record_default_label_is_sdk():
     assert runner.Usage().runner_label == "sdk"
+
+
+# --- 直連 /chat/completions 輕量單輪路徑 ---
+
+def test_run_chat_direct_success_and_json_fallback(monkeypatch):
+    import threading
+    from http.server import BaseHTTPRequestHandler, HTTPServer
+
+    seen: list[dict] = []
+
+    class MockServer(BaseHTTPRequestHandler):
+        def do_POST(self):
+            req = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            seen.append(req)
+            if "response_format" in req:
+                self.send_response(400)
+                self.end_headers()
+                self.wfile.write(b'{"error":"response_format unsupported"}')
+                return
+            body = json.dumps({
+                "id": "chatcmpl-1",
+                "choices": [{"message": {"content": '{"items": [1]}'}}],
+                "usage": {"prompt_tokens": 50, "completion_tokens": 12,
+                          "prompt_tokens_details": {"cached_tokens": 10}},
+            }).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *args):
+            pass
+
+    srv = HTTPServer(("127.0.0.1", 0), MockServer)
+    port = srv.server_address[1]
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    try:
+        monkeypatch.setenv("NEWSLETTER_LLM_BASE_URL", f"http://127.0.0.1:{port}/v1")
+        monkeypatch.setenv("NEWSLETTER_LLM_API_KEY", "k-direct")
+        monkeypatch.setenv("NEWSLETTER_LLM_MODEL", "Qwen4-35B-A3B")
+        usage, err, _ = hb.run("extract json", tools=[], max_turns=2, token="", tag="kg", model=runner.FAST_MODEL)
+    finally:
+        srv.shutdown()
+    assert err is None
+    assert usage.runner_label == "chat"
+    assert usage.result is not None and usage.result.result == '{"items": [1]}'
+    assert usage.result.usage == {
+        "input_tokens": 50, "cache_creation_input_tokens": 0,
+        "cache_read_input_tokens": 10, "output_tokens": 12,
+    }
+    assert len(seen) == 2 and "response_format" in seen[0] and "response_format" not in seen[1]
+
+
+@pytest.mark.parametrize(("status", "want_exit"), [(401, runner.EXIT_AUTH), (429, runner.EXIT_QUOTA)])
+def test_run_chat_http_errors_classify(monkeypatch, status, want_exit):
+    import threading
+    from http.server import BaseHTTPRequestHandler, HTTPServer
+
+    class ErrServer(BaseHTTPRequestHandler):
+        def do_POST(self):
+            self.rfile.read(int(self.headers["Content-Length"]))
+            self.send_response(status)
+            self.end_headers()
+            self.wfile.write(b"err")
+
+        def log_message(self, *args):
+            pass
+
+    srv = HTTPServer(("127.0.0.1", 0), ErrServer)
+    port = srv.server_address[1]
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    try:
+        monkeypatch.setenv("NEWSLETTER_LLM_BASE_URL", f"http://127.0.0.1:{port}/v1")
+        monkeypatch.setenv("NEWSLETTER_LLM_API_KEY", "k-direct")
+        usage, err, _ = hb.run_chat("p", json_mode=True)
+    finally:
+        srv.shutdown()
+    assert err and str(status) in err
+    fail = runner.failure(usage, err)
+    assert fail is not None and fail[0] == want_exit

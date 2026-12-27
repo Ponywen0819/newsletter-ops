@@ -42,6 +42,11 @@ export function FeedbackPage() {
     setFailed(false)
   }
   const statusRef = useRef<HTMLParagraphElement>(null)
+  const routeKey = `${param}|${vote ?? ''}`
+  const routeKeyRef = useRef(routeKey)
+  useEffect(() => {
+    routeKeyRef.current = routeKey
+  }, [routeKey])
   const [saves, setSaves] = useState(0) // 每存完一次加一：按鈕可能被換掉或在 busy 時失焦，焦點移到結果
   useDocumentTitle('回饋')
   useEffect(() => {
@@ -77,9 +82,11 @@ export function FeedbackPage() {
   const settled = confirmed || (same && first === vote) // 信裡選的已經記下了，不必再確認
 
   const save = async (mark: Mark) => {
+    const reqKey = routeKeyRef.current
     setBusy(true)
     setFailed(false) // 再失敗一次時 status 的文字會變，螢幕閱讀器才會再唸
     const result = await api.feedbackAll(uids, mark)
+    if (routeKeyRef.current !== reqKey) return
     setSaved((prev) => ({ ...prev, ...Object.fromEntries(result.saved.map((row) => [row.uid, row.mark])) }))
     setFailed(result.failed)
     if (settled || !result.failed) setConfirmed(true) // 已經在改標畫面：部分失敗也留在這裡

@@ -387,3 +387,23 @@ def test_format_status():
         "  報告：3 份，最新 2026-11-14；回饋 9 列"]
     lines = format_status("test", {"worker": {"error": "URLError"}})
     assert lines[1] == "  worker：連不到（URLError）"
+
+
+def test_golden_eval(tmp_path, capsys):
+    (tmp_path / "data" / "curated").mkdir(parents=True)
+    (tmp_path / "reports").mkdir()
+    (tmp_path / "data" / "curated" / "2026-11-01.json").write_text(json.dumps({
+        "items": [{"uid": UID, "title": "Model grew 20%", "url": "https://a.example/1", "summary": "20% speedup"}],
+    }), encoding="utf-8")
+    (tmp_path / "reports" / "2026-11-01.md").write_text(
+        f"> **今日頭條：** 測試\n<!-- subject: s -->\n\n## 焦點\n\n- [模型快了 20%](https://a.example/1)（A）\n<!-- mark:    uid={UID} -->\n",
+        encoding="utf-8",
+    )
+    res = devtools.evaluate_dir(tmp_path)
+    assert res["summary"]["days"] == 1
+    assert res["summary"]["format_pass_rate"] == 1.0
+    assert res["summary"]["avg_coverage"] == 1.0
+    assert res["summary"]["total_unknown_uids"] == 0
+    assert res["summary"]["total_ungrounded_numbers"] == 0
+    assert devtools.cmd_eval(SimpleNamespace(root=str(tmp_path), reports=None, baseline=None, json_out=False), {}) == 0
+    assert "Golden Eval（1 天）" in capsys.readouterr().out

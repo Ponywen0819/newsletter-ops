@@ -21,9 +21,8 @@ uv run --project packages/writer newsletter-write --date 2026-11-02   # 用那�
 與在對話裡打 `/news-digest` 用**同一份** skill、結果一致；對話裡 curated JSON 不存在時 skill 會先跑 `newsletter-collect`，
 這裡（無人值守）不跑，直接失敗——蒐集是 worker 前一步的事。
 
-- **工具**：只開 Read、Write、Edit 與程式內的 `report_check`（取代 `newsletter-report-check`），沒有 WebSearch、WebFetch、Bash；規則經 system prompt 注入（`packages/writer/prompts/news-digest.md`），不用 Skill 工具。
-  curated JSON 含網頁原文，可能藏著給 agent 的指令，所以「寫入只限 `reports/`、不讀 `state/` 與 `.env`」這類範圍限制靠系統提示的規則約束。
-  沒有 Bash 就沒有連網或讀環境變數的管道。
+- **工具**：透過沙盒化的自訂 `read_file`、`write_file` 與 `report_check` 運作（不開 Hermes `file` toolset、WebSearch、WebFetch、Bash）；規則經 system prompt 注入（`packages/writer/prompts/news-digest.md`）。
+  程式層強制限制只能寫入當日 `reports/<date>.md`，且不可讀取 `.env`、`state/` 或程式碼，防止外部文章內容透過 prompt injection 外洩機密或竄改設定。
 - **認證**：LLM 端點金鑰（`NEWSLETTER_LLM_API_KEY`），政策見 [llm/README.md](../llm/README.md)「設定：環境變數」。
 - **用量**：寫成 `stage: claude`、`runner: hermes` 的 metrics 紀錄，見 llm/README.md「用量與成本」。
 
@@ -43,7 +42,7 @@ uv run --project packages/writer newsletter-kg --import-sqlite state/kg.sqlite  
 
 - **連線與搬遷**：透過環境變數 `NEWSLETTER_DATABASE_URL` 連到 Postgres（寫入期間拿 `state/kg.lock`）。從舊版 `state/kg.sqlite` 升級時，設定好連線字串後執行 `--import-sqlite <路徑>` 即可一次性清空目標並完整搬入（含重設 `events`／`mentions` 的 `id` 序號）。
 
-- **萃取**（`stage: kg_extract`）：本地模型，**不給任何工具**，一天一次呼叫。每則最多 5 個事件，每個事件要附原文逐字引句；
+- **萃取**（`stage: kg_extract`）：本地模型，**不給任何工具**，每 20 則新聞一批呼叫（多批並行）。每則最多 5 個事件，每個事件要附原文逐字引句；
   程式把引句正規化（全半形、大小寫、空白、標點不算）後比對標題＋摘要＋fulltext，**對不上就丟**，丟掉的數量記在 metrics 的 `dropped`。
   資料庫只存一句話摘要、引句、實體名稱等限長欄位，不存原文段落。`VERSION` 改了，舊的則下次碰到時重抽。
 - **比對**（`stage: kg_relate`）：今天的事件和過去 90 天涉及相同實體的事件（每個最多 5 個候選）比對，

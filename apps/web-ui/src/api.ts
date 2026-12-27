@@ -20,7 +20,6 @@ import type {
   ReportSummary,
   RunStep,
   SearchResult,
-  Session,
   TodayPayload,
 } from './types'
 
@@ -46,18 +45,22 @@ export class AuthExpiredError extends Error {
 async function request<T>(path: string, body?: unknown): Promise<T> {
   const init: RequestInit =
     body === undefined
-      ? {}
-      : { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }
+      ? { redirect: 'manual' }
+      : { method: 'POST', redirect: 'manual', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }
   const res = await fetch(path, init)
+  if (res.type === 'opaqueredirect') throw new AuthExpiredError()
   let data: unknown = null
+  let parsed = false
   try {
     data = await res.json()
+    parsed = true
   } catch {
   }
   if (!res.ok) {
     const error = (data as { error?: unknown } | null)?.error
     throw new ApiError(res.status, typeof error === 'string' ? error : `HTTP ${res.status}`)
   }
+  if (!parsed) throw new Error('伺服器回應格式錯誤')
   return data as T
 }
 
@@ -85,7 +88,11 @@ function parseSseBlock(raw: string): AskEvent | null {
     }
   }
   if (!dataLines.length) return null
-  return JSON.parse(dataLines.join('\n')) as AskEvent
+  try {
+    return JSON.parse(dataLines.join('\n')) as AskEvent
+  } catch {
+    return null
+  }
 }
 
 /** POST /api/ask：SSE 串流，不走離線快取。非 2xx 丟 ApiError。 */
@@ -130,13 +137,13 @@ async function askStream(body: AskRequest, onEvent: (event: AskEvent) => void, s
       }
     }
   } finally {
+    void reader.cancel().catch(() => {})
     reader.releaseLock()
   }
 }
 
 export const api = {
-  session: () => request<Session>('/api/session'),
-  /** LLM 端點健康：worker 每天探測、寫進 state/auth_health.json；所有人都讀得到，不含探測細節 */
+  /** LLM 端點健康：worker 每天探測、寫進 state/auth_health.json；不含探測細節 */
   authHealth: () => request<AuthHealth>('/api/auth-health'),
   today: () => cachedRead<TodayPayload>('/api/today'),
   reports: () => cachedRead<{ reports: ReportSummary[] }>('/api/reports').then((r) => r.reports),
@@ -165,7 +172,7 @@ export const api = {
   /** 晨報追問：不走離線快取 */
   askStream,
   asks: (date: string) => request<AsksPayload>(`/api/asks?date=${encodeURIComponent(date)}`),
-  /** /ops 維運：只限本機（入口閘門擋），不進離線副本 */
+  /** /ops 維運：不進離線副本 */
   ops: {
     status: () => request<OpsStatus>('/api/ops'),
     /** 轉給 worker 立刻開始；from 只有 run 用。worker 正在跑時 409 */

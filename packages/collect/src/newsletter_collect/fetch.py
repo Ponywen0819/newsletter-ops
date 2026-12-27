@@ -1,9 +1,8 @@
 """抓取層：RSS 2.0 / Atom / arXiv API，零第三方依賴。"""
 from __future__ import annotations
 
-import gzip
 import hashlib
-import io
+import html
 import re
 import time
 import urllib.error
@@ -16,7 +15,7 @@ from email.utils import parsedate_to_datetime
 from typing import Callable, TypeVar
 from xml.etree import ElementTree as ET
 
-from newsletter_shared import metrics
+from newsletter_shared import metrics, net
 
 ARXIV_API = "https://export.arxiv.org/api/query"
 T = TypeVar("T")
@@ -53,7 +52,17 @@ class Item:
 
 # ---------- helpers ----------
 
+def _retry_delay(exc: Exception, attempt: int) -> float:
+    if isinstance(exc, urllib.error.HTTPError) and exc.code == 429 and exc.headers:
+        raw = (exc.headers.get("Retry-After") or "").strip()
+        if raw.isdigit():
+            return min(float(raw), 30.0)
+    return 1.5 * (attempt + 1)
+
+
 def http_get(url: str, cfg: dict) -> bytes:
+    if problem := net.url_problem(url, require_public=False):
+        raise RuntimeError(f"GET rejected: {url}: {problem}")
     req = urllib.request.Request(
         url,
         headers={
@@ -64,18 +73,17 @@ def http_get(url: str, cfg: dict) -> bytes:
     )
     last = None
     attempts = cfg.get("retries", 2) + 1
+    max_bytes = int(cfg.get("max_bytes", net.DEFAULT_MAX_BYTES))
+    require_public = not cfg.get("allow_private", False) and (urllib.request.urlopen is net._ORIG_URLOPEN)
     for attempt in range(attempts):
         try:
-            with urllib.request.urlopen(req, timeout=cfg.get("timeout", 25)) as resp:
-                raw = resp.read()
-                if resp.headers.get("Content-Encoding") == "gzip":
-                    raw = gzip.GzipFile(fileobj=io.BytesIO(raw)).read()
-                return raw
+            with net.safe_urlopen(req, timeout=cfg.get("timeout", 25), require_public=require_public) as resp:
+                return net.read_bounded(resp, max_bytes=max_bytes)
         except Exception as exc:
             last = exc
             if not retryable(exc) or attempt == attempts - 1:
                 break
-            time.sleep(1.5 * (attempt + 1))
+            time.sleep(_retry_delay(exc, attempt))
     raise RuntimeError(f"GET failed: {url}: {last}")
 
 
@@ -86,7 +94,9 @@ def page_getter(config: dict, timeout: int = 15) -> Callable[[str], str]:
 
 
 def retryable(exc: Exception) -> bool:
-    """4xx（429 除外）重試也一樣，直接放棄；連線、逾時、5xx 才重試。"""
+    """4xx（429 除外）與拒絕的安全網址重試也一樣，直接放棄；連線、逾時、5xx 才重試。"""
+    if isinstance(exc, ValueError):
+        return False
     return not isinstance(exc, urllib.error.HTTPError) or exc.code == 429 or exc.code >= 500
 
 
@@ -95,11 +105,7 @@ def clean_html(text: str | None, limit: int = 1200) -> str:
         return ""
     text = re.sub(r"<script.*?</script>|<style.*?</style>", " ", text, flags=re.S | re.I)
     text = re.sub(r"<[^>]+>", " ", text)
-    text = (
-        text.replace("&nbsp;", " ").replace("&amp;", "&")
-        .replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", '"')
-        .replace("&#39;", "'")
-    )
+    text = html.unescape(text).replace("\xa0", " ")
     text = re.sub(r"\s+", " ", text).strip()
     return text[:limit]
 
@@ -147,7 +153,9 @@ def parse_feed(raw: bytes, src: dict, limit: int) -> list[Item]:
     items: list[Item] = []
     skip = re.compile(src["skip"]) if src.get("skip") else None
     entries = root.findall(".//item") or root.findall(".//atom:entry", NS)
-    for position, node in enumerate(entries[:limit]):
+    for node in entries:
+        if len(items) >= limit:
+            break
         if node.tag.endswith("entry"):  # Atom
             title = clean_html(node.findtext("atom:title", default="", namespaces=NS), 300)
             link = ""
@@ -160,8 +168,8 @@ def parse_feed(raw: bytes, src: dict, limit: int) -> list[Item]:
                 or node.findtext("atom:updated", namespaces=NS)
             )
             summary = clean_html(
-                node.findtext("atom:summary", namespaces=NS)
-                or node.findtext("atom:content", namespaces=NS)
+                (node.findtext("atom:summary", namespaces=NS) or "").strip()
+                or (node.findtext("atom:content", namespaces=NS) or "").strip()
             )
             authors = [clean_html(a.findtext("atom:name", namespaces=NS), 80)
                        for a in node.findall("atom:author", NS)]
@@ -173,8 +181,8 @@ def parse_feed(raw: bytes, src: dict, limit: int) -> list[Item]:
             link = (node.findtext("link") or "").strip()
             published = parse_date(node.findtext("pubDate") or node.findtext("dc:date", namespaces=NS))
             summary = clean_html(
-                node.findtext("description")
-                or node.findtext("content:encoded", namespaces=NS)
+                (node.findtext("description") or "").strip()
+                or (node.findtext("content:encoded", namespaces=NS) or "").strip()
             )
             authors = [a for a in [clean_html(node.findtext("dc:creator", namespaces=NS), 80)] if a]
             venue_note = ""
@@ -189,7 +197,7 @@ def parse_feed(raw: bytes, src: dict, limit: int) -> list[Item]:
             summary=summary, authors=[a for a in authors if a],
             lookback_hours=src.get("lookback_hours"),
             baseline_relevance=float(src.get("baseline_relevance", 0.0)),
-            venue_note=venue_note, position=position, order_boost=float(src.get("order_boost", 0.0)),
+            venue_note=venue_note, position=len(items), order_boost=float(src.get("order_boost", 0.0)),
         ))
     return items
 

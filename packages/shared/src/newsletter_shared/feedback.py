@@ -14,8 +14,10 @@ import sys
 from datetime import datetime, timezone
 from pathlib import Path
 
+from newsletter_shared import ROOT, state_store
 from newsletter_shared.lock import locked
-from newsletter_shared import ROOT
+
+DEFAULT_PATH = ROOT / "state" / "feedback.jsonl"
 
 MARK_RE = re.compile(r"<!--\s*mark:\s*([+-]{0,2})\s*uid=([0-9a-f]{16})\s*-->")
 VALID_MARKS = {"+", "-", "++", "--"}
@@ -44,11 +46,14 @@ def load_curated_index(curated_dir: Path) -> dict[str, dict]:
     for path in sorted(curated_dir.glob("*.json")):
         try:
             payload = json.loads(path.read_text(encoding="utf-8"))
-        except json.JSONDecodeError:
+        except (OSError, json.JSONDecodeError):
             print(f"! 跳過損壞的 {path.name}", file=sys.stderr)
             continue
-        for item in [*payload.get("near_misses", []), *payload.get("items", [])]:  # writer 可能撈回 near_misses
-            index[item["uid"]] = item
+        if not isinstance(payload, dict):
+            continue
+        for item in [*(payload.get("near_misses") or []), *(payload.get("items") or [])]:  # writer 可能撈回 near_misses
+            if isinstance(item, dict) and isinstance(item.get("uid"), str):
+                index[item["uid"]] = item
     return index
 
 
@@ -62,25 +67,41 @@ def build_row(uid: str, mark: str, report: str, item: dict, collected_at: str | 
         "title": item.get("title", ""),
         "source": item.get("source", ""),
         "topic": item.get("topic", ""),
-        "score": item.get("score"),
+        "score": item.get("score") if item.get("score") is not None else item.get("rank"),
         "matched_keywords": item.get("matched_keywords", []),
     }
 
 
 def read_feedback(path: Path) -> dict[str, dict]:
-    """讀 feedback.jsonl，同一個 uid 以最後一筆為準（檔案是 append 出來的）。"""
+    """讀 feedback.jsonl，同一個 uid 以最後一筆為準（檔案是 append 出來的）；跳過殘缺或壞掉的列。
+    若操作預設路徑且已設 NEWSLETTER_DATABASE_URL，會優先從 Postgres state_feedback 合併讀取。"""
     rows: dict[str, dict] = {}
     if path.exists():
-        for line in path.read_text(encoding="utf-8").splitlines():
-            if line.strip():
+        for lineno, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+            if not line.strip():
+                continue
+            try:
                 row = json.loads(line)
+            except json.JSONDecodeError:
+                print(f"! 跳過損壞的 {path.name} 第 {lineno} 列", file=sys.stderr)
+                continue
+            if isinstance(row, dict) and isinstance(row.get("uid"), str):
                 rows[row["uid"]] = row
+    if state_store.use_postgres(path, DEFAULT_PATH):
+        try:
+            pg_rows = state_store.read_feedback()
+            if pg_rows:
+                rows.update(pg_rows)
+            elif rows:
+                state_store.upsert_feedback(list(rows.values()))
+        except Exception as exc:
+            print(f"! Postgres state_feedback 讀取失敗，退回檔案：{exc}", file=sys.stderr)
     return rows
 
 
 def append_rows(path: Path, rows: list[dict]) -> None:
     """只往後加，從不改寫舊內容。web 與 collect 都是「先讀再 append」，呼叫端要在 lock.locked(path) 裡排隊，
-    才不會依過期的狀態做決定。"""
+    才不會依過期的狀態做決定。操作預設 feedback.jsonl 且有 Postgres 時同步 upsert 至 state_feedback。"""
     data = "".join(json.dumps(row, ensure_ascii=False) + "\n" for row in rows).encode("utf-8")
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.open("ab+") as fh:
@@ -90,6 +111,13 @@ def append_rows(path: Path, rows: list[dict]) -> None:
             if fh.read(1) != b"\n":  # 手改過、結尾沒換行：不要接在上一列後面
                 data = b"\n" + data
         fh.write(data)
+        fh.flush()
+        os.fsync(fh.fileno())
+    if state_store.use_postgres(path, DEFAULT_PATH):
+        try:
+            state_store.upsert_feedback(rows)
+        except Exception as exc:
+            print(f"! Postgres state_feedback 同步失敗（檔案已寫入）：{exc}", file=sys.stderr)
 
 
 def collect(root: Path = ROOT) -> int:
@@ -155,7 +183,8 @@ def stats(rows: dict[str, dict]) -> dict[str, dict[str, list[int]]]:
 
 
 def print_stats(path: Path) -> int:
-    rows = read_feedback(path)
+    with locked(path):
+        rows = read_feedback(path)
     labels = {"source": "來源", "topic": "主題", "keyword": "關鍵字"}
     for group, counts in stats(rows).items():
         print(f"\n{labels[group]}（+ / -）")

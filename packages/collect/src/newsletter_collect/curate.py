@@ -16,7 +16,7 @@ import sys
 from datetime import datetime, timedelta, timezone
 from difflib import SequenceMatcher
 
-from newsletter_shared import ROOT, atomic, feedback, lock
+from newsletter_shared import ROOT, atomic, feedback, lock, semantic, state_store
 
 STATE = ROOT / "state" / "seen.json"
 FEEDBACK = ROOT / "state" / "feedback.jsonl"
@@ -47,8 +47,8 @@ def _kw_matcher(keyword: str) -> re.Pattern | None:
         return _PATTERN_CACHE[keyword]
     pattern = None
     if _ASCII_KW.match(keyword):
-        pattern = re.compile(
-            r"(?<![a-z0-9])" + re.escape(keyword.lower()).replace(r"\ ", r"[\s-]+") + r"(?:e?s)?(?![a-z0-9])")
+        escaped = re.escape(keyword.lower()).replace(r"\ ", r"[\s-]+").replace(r"\-", r"[\s-]+")
+        pattern = re.compile(r"(?<![a-z0-9])" + escaped + r"(?:e?s)?(?![a-z0-9])")
     _PATTERN_CACHE[keyword] = pattern
     return pattern
 
@@ -58,19 +58,39 @@ def _hits(text: str, keyword: str) -> bool:
     return bool(pattern.search(text)) if pattern else keyword.lower() in text
 
 
+def _seen_lock():
+    return STATE.with_suffix("")  # state/seen.lock（與 state/pipeline.lock、state/kg.lock 慣例一致）
+
+
 def load_seen(retention_days: int = 30) -> dict:
+    cutoff = (datetime.now(timezone.utc) - timedelta(days=retention_days)).isoformat()
+    if state_store.use_postgres(STATE, ROOT / "state" / "seen.json"):
+        try:
+            pg_seen = state_store.read_seen(cutoff)
+            if pg_seen:
+                return pg_seen
+        except Exception as exc:
+            print(f"[curate] Postgres state_seen 讀取失敗，退回檔案：{exc}", file=sys.stderr)
     if not STATE.exists():
         return {}
-    cutoff = (datetime.now(timezone.utc) - timedelta(days=retention_days)).isoformat()
     try:
-        return {k: v for k, v in json.loads(STATE.read_text(encoding="utf-8")).items() if v >= cutoff}
-    except (ValueError, AttributeError, TypeError):  # 不是合法 JSON（含空檔）或不是 {uid: 時間} 的形狀
+        with lock.locked(_seen_lock()):
+            raw = STATE.read_text(encoding="utf-8")
+        return {k: v for k, v in json.loads(raw).items() if v >= cutoff}
+    except (OSError, ValueError, AttributeError, TypeError):  # 不是合法 JSON（含空檔）或不是 {uid: 時間} 的形狀
         print(f"[curate] {STATE.name} 讀不了，當作空的重來（時間窗內已報過的新聞會再出現一次）", file=sys.stderr)
         return {}
 
 
 def save_seen(seen: dict) -> None:
-    atomic.write_text(STATE, json.dumps(seen, ensure_ascii=False, indent=0))
+    with lock.locked(_seen_lock()):
+        atomic.write_text(STATE, json.dumps(seen, ensure_ascii=False, indent=0))
+    if state_store.use_postgres(STATE, ROOT / "state" / "seen.json"):
+        try:
+            cutoff = (datetime.now(timezone.utc) - timedelta(days=30)).isoformat()
+            state_store.upsert_seen(seen, cutoff=cutoff)
+        except Exception as exc:
+            print(f"[curate] Postgres state_seen 同步失敗（檔案已寫入）：{exc}", file=sys.stderr)
 
 
 def in_window(item: dict, default_hours: int) -> bool:
@@ -90,7 +110,8 @@ def _find(names: list[str], note: str, flags: int = 0) -> tuple[int, str, str] |
     """在 note 裡找清單中最早出現的名稱，回傳 (位置, 名稱含年份, 清單原名)。"""
     best = None
     for name in names:
-        m = re.search(r"(?<![A-Za-z])" + re.escape(name) + r"(?:\s*'?\d{2,4})?(?![A-Za-z])", note, flags)
+        extra = r"(?!\s+of\b)" if name == "Nature" else ""
+        m = re.search(r"(?<![A-Za-z])" + re.escape(name) + r"(?:\s*'?\d{2,4})?(?![A-Za-z])" + extra, note, flags)
         if m and (best is None or m.start() < best[0]):
             best = (m.start(), m.group(0).strip(), name)
     return best
@@ -121,7 +142,13 @@ def venue_of(note: str, venues: dict) -> dict | None:
             if (h := _find(venues.get(kind, []), note))]
     if not hits and (h := _find_lower(venues.get("conference", []), note)):
         hits = [(h, "conference")]  # 期刊不放寬：Nature 不該命中 the nature of
-    hits = [(h, kind) for h, kind in hits if not _REJECTED.search(note[max(0, h[0] - 30):h[0]])]
+    def _not_rejected(pos: int, matched: str) -> bool:
+        if _REJECTED.search(note[max(0, pos - 30):pos]):
+            return False
+        after = re.split(r"[.;!?\n]", note[pos + len(matched):pos + len(matched) + 25], maxsplit=1)[0]
+        return not _REJECTED.search(after)
+
+    hits = [(h, kind) for h, kind in hits if _not_rejected(h[0], h[1])]
     if not hits:
         return None
     (pos, name, _), kind = min(hits, key=lambda x: x[0][0])
@@ -308,6 +335,8 @@ def apply_quota(items: list[dict], config: dict) -> tuple[list[dict], dict]:
     kept.sort(key=lambda i: i["rank"], reverse=True)
     hard_cap = config.get("max_items_in_report", 30)
     if len(kept) > hard_cap:
+        for extra in kept[hard_cap:]:
+            dropped[extra["topic"]] = dropped.get(extra["topic"], 0) + 1
         kept = kept[:hard_cap]
     return kept, dropped
 
@@ -330,7 +359,10 @@ def near_misses(fresh: list[dict], ranked: list[dict], config: dict) -> list[dic
     out: list[dict] = []
     for item in pool:
         topic = item["topic"]
-        if have.get(topic, 0) < quota.get(topic, default_quota) and sum(i["topic"] == topic for i in out) < NEAR_MISS:
+        if (item["url"] not in urls
+                and have.get(topic, 0) < quota.get(topic, default_quota)
+                and sum(i["topic"] == topic for i in out) < NEAR_MISS):
+            urls.add(item["url"])
             out.append(item)
     return out
 
@@ -354,9 +386,11 @@ def reserve(deduped: list[dict], ranked: list[dict]) -> list[dict]:
 
 
 def pool(fresh: list[dict], ranked: list[dict]) -> list[dict]:
-    """沒收錄的新聞（不論分數，arXiv 除外），依 rank：同一件事的別家報導常常因為配額或分數沒進來。"""
+    """沒收錄的新聞（排除命中 penalize 的負分項目與 arXiv），依 rank：同一件事的別家報導常常因為配額或分數沒進來。"""
     picked = {i["uid"] for i in ranked}
-    return sorted((i for i in fresh if i["uid"] not in picked and not i["source"].startswith("arXiv")),
+    return sorted((i for i in fresh if i["uid"] not in picked
+                   and i.get("relevance", 0.0) >= 0.0
+                   and not i["source"].startswith("arXiv")),
                   key=lambda i: i["rank"], reverse=True)
 
 
@@ -365,34 +399,62 @@ def mark_seen(uids: list[str]) -> None:
     if not uids:
         return
     now = datetime.now(timezone.utc).isoformat()
-    seen = load_seen()
-    seen.update(dict.fromkeys(uids, now))
-    save_seen(seen)
+    with lock.locked(_seen_lock()):
+        cutoff = (datetime.now(timezone.utc) - timedelta(days=30)).isoformat()
+        seen: dict[str, str] = {}
+        if STATE.exists():
+            try:
+                seen = {k: v for k, v in json.loads(STATE.read_text(encoding="utf-8")).items() if v >= cutoff}
+            except (OSError, ValueError, AttributeError, TypeError):
+                seen = {}
+        seen.update(dict.fromkeys(uids, now))
+        atomic.write_text(STATE, json.dumps(seen, ensure_ascii=False, indent=0))
 
 
-def source_boosts(config: dict) -> dict[str, float]:
+def _read_feedback_rows() -> dict[str, dict]:
+    if not FEEDBACK.exists():
+        return {}
+    with lock.locked(FEEDBACK):
+        return feedback.read_feedback(FEEDBACK)
+
+
+def source_boosts(config: dict, rows: dict[str, dict] | None = None) -> dict[str, float]:
     """來源 → rank 倍率，依網頁／報告上的回饋。p＝(正＋prior)/(總＋2·prior)，倍率＝1＋2·strength·(p−0.5)，
     範圍 1±strength；prior 讓少量回饋動得很少（預設 10 個 + 是 ×1.1、200 個 - 是 ×0.81）。strength 0 關閉。"""
     cfg = config.get("feedback_ranking", {})
     strength, prior = cfg.get("strength", 0.2), cfg.get("prior", 5)
-    if not strength or not FEEDBACK.exists():
+    if not strength:
         return {}
-    with lock.locked(FEEDBACK):
-        rows = feedback.read_feedback(FEEDBACK)
+    rows = _read_feedback_rows() if rows is None else rows
+    if not rows:
+        return {}
     return {name: round(1 + 2 * strength * ((pos + prior) / (pos + neg + 2 * prior) - 0.5), 3)
             for name, (pos, neg) in feedback.stats(rows)["source"].items()}
 
 
 def scored(items: list[dict], config: dict, seen: dict) -> list[dict]:
-    """時間窗內、沒報過的，就地加上 relevance、rank、matched_keywords（與回饋加權）。"""
+    """時間窗內、沒報過的，就地加上 relevance、rank、matched_keywords（與來源／語意回饋加權）。"""
     default_hours = config.get("lookback_hours", 24)
     fresh = [i for i in items if in_window(i, default_hours) and i["uid"] not in seen]
-    boosts = source_boosts(config)
+    rows = _read_feedback_rows()
+    boosts = source_boosts(config, rows)
+    fb_cfg = config.get("feedback_ranking", {})
+    sem_strength = float(fb_cfg.get("semantic_strength", 0.15))
+    sem_prior = float(fb_cfg.get("semantic_prior", 8.0))
+    aliases = semantic.load_aliases(ROOT) if (sem_strength and rows) else {}
+    profile = semantic.build_profile(rows, aliases=aliases) if (sem_strength and rows) else None
     for item in fresh:
+        item.pop("venue", None)
+        item.pop("feedback_boost", None)
+        item.pop("semantic_boost", None)
         item["relevance"], item["rank"], item["matched_keywords"] = score(
             item, config.get("keywords", {}), config.get("arxiv_venues", {}))
         if (b := boosts.get(item.get("source", ""), 1.0)) != 1.0:
             item["rank"], item["feedback_boost"] = round(item["rank"] * b, 2), b
+        if profile is not None:
+            sb = semantic.preference_boost(profile, item, strength=sem_strength, prior=sem_prior, aliases=aliases)
+            if sb != 1.0:
+                item["rank"], item["semantic_boost"] = round(item["rank"] * sb, 2), sb
     return fresh
 
 

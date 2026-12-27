@@ -61,6 +61,8 @@ jobs:
           fi
           echo "NEWSLETTER_TEST_DATABASE_URL=postgresql://postgres:test@127.0.0.1:55432/postgres" >> "$GITHUB_ENV"
       - run: npx nx run-many -t lint typecheck test
+      - run: npx nx run web-ui:build
+      - run: uvx ruff@0.17.3 check deploy
       - run: git ls-files '*.sh' | xargs uvx --from shellcheck-py shellcheck --severity=warning
       # shared 用 editable：非 editable 時 uv 以 pyproject.toml 當快取鍵，只改 src/ 會沿用自架 runner 快取裡的舊版
       - run: uv run --no-project --with "pytest>=9,<10" --with-editable ./packages/shared pytest -q deploy
@@ -71,6 +73,7 @@ jobs:
           GMAIL_USER: a
           GMAIL_APP_PASSWORD: b
           NEWSLETTER_DATABASE_URL: postgresql://x@db/personal
+          NEWSLETTER_LLM_API_KEY: dummy
       - name: Stop test Postgres
         if: always()
         run: docker rm -f "newsletter-ci-pg-${{ github.run_id }}-${{ github.run_attempt }}" || true

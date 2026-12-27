@@ -241,6 +241,7 @@ def test_import_sqlite(tmp_path, pg, monkeypatch):
             "links": [
                 [5, 1, "follow", "", "2026-01-02"],
             ],
+            "entity_aliases": [],
         }
         assert con.execute("INSERT INTO events(uid) VALUES (%s) RETURNING id", (C,)).fetchone()[0] == 6
         assert con.execute("INSERT INTO mentions(event, key) VALUES (6, 'k') RETURNING id").fetchone()[0] == 4

@@ -36,6 +36,11 @@ export function FeedbackButtons({ uids, marks, onChange, children }: Props) {
     setError('')
     const next: Mark = mark === value ? '' : value
     const status = await check()
+    if (status === 'login') {
+      setError('登入已逾時，請重新整理頁面後再試')
+      setBusy(false)
+      return
+    }
     if (status === 'offline' || status === 'unreachable') {
       for (const uid of uids) {
         enqueue(uid, next, marks[uid] ?? '')

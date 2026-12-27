@@ -29,7 +29,7 @@ from typing import Callable
 import psycopg
 
 from newsletter_llm import runner
-from newsletter_shared import ROOT, atomic, kg_flags, kg_store, metrics
+from newsletter_shared import ROOT, atomic, kg_flags, kg_store, metrics, tz
 from newsletter_shared.kg_store import KINDS, TABLES, TYPES, norm, sources_many, statuses
 from newsletter_shared.lock import locked
 from newsletter_shared.report_data import extract_mark_uids
@@ -116,9 +116,10 @@ def forget(con: psycopg.Connection, *uids: str) -> None:
         con.execute("DELETE FROM events WHERE id = ANY(%s)", (ids,))
 
 
-def _events_of(row: dict, text: str) -> tuple[list[tuple[str, str, dict]], int]:
-    """驗收一則的事件：[(summary, quote, {key: (name, type)})], 丟掉的數量。"""
+def _events_of(row: dict, text: str, aliases: dict[str, tuple[str, str]] | None = None) -> tuple[list[tuple[str, str, dict]], int]:
+    """驗收一則的事件：[(summary, quote, {key: (name, type)})], 丟掉的數量。aliases 用來歸併中英文／縮寫別名。"""
     kept, dropped = [], 0
+    aliases = aliases or {}
     for ev in (row.get("events") or [])[:MAX_EVENTS]:
         if not isinstance(ev, dict):
             dropped += 1
@@ -128,8 +129,11 @@ def _events_of(row: dict, text: str) -> tuple[list[tuple[str, str, dict]], int]:
         ents: dict[str, tuple[str, str]] = {}
         for e in ev.get("entities") or []:
             name = str(e.get("name") or "").strip()[:NAME_LEN] if isinstance(e, dict) else ""
-            if norm(name):
-                ents.setdefault(norm(name), (name, e.get("type") if e.get("type") in TYPES else "other"))
+            key = norm(name)
+            if key:
+                if key in aliases:
+                    key, name = aliases[key]
+                ents.setdefault(key, (name, e.get("type") if e.get("type") in TYPES else "other"))
         if summary and ents and grounded(quote, text):
             kept.append((summary, quote, ents))
         else:
@@ -137,7 +141,16 @@ def _events_of(row: dict, text: str) -> tuple[list[tuple[str, str, dict]], int]:
     return kept, dropped
 
 
-def extract(con: psycopg.Connection, stamp: str, items: list[dict], ask: Ask) -> dict:
+def _load_aliases(con: psycopg.Connection, root: Path = ROOT) -> dict[str, tuple[str, str]]:
+    """將 config/entity_aliases.json 同步進資料庫並回傳完整別名對照表。"""
+    file_aliases = kg_store.load_alias_file(root / "config" / "entity_aliases.json")
+    if file_aliases:
+        kg_store.sync_aliases(con, file_aliases)
+    return kg_store.alias_map(con)
+
+
+def extract(con: psycopg.Connection, stamp: str, items: list[dict], ask: Ask,
+            root: Path = ROOT) -> dict:
     """萃取還沒抽過（或萃取器版本較舊）的則。回傳統計。"""
     wanted = [i["uid"] for i in items if i.get("uid")]
     if not wanted:
@@ -146,6 +159,7 @@ def extract(con: psycopg.Connection, stamp: str, items: list[dict], ask: Ask) ->
     todo = {i["uid"]: i for i in items if i.get("uid") and i["uid"] not in done}
     if not todo:
         return {"items": 0, "extracted": 0, "dropped": 0}
+    aliases = _load_aliases(con, root)
     uids = list(todo)
     chunks = [uids[start:start + EXTRACT_BATCH] for start in range(0, len(uids), EXTRACT_BATCH)]
     prompts = []
@@ -154,31 +168,34 @@ def extract(con: psycopg.Connection, stamp: str, items: list[dict], ask: Ask) ->
                     "text": article(todo[uid])[:TEXT_LIMIT]} for uid in chunk]
         prompts.append(EXTRACT_PROMPT.format(max_events=MAX_EVENTS, summary_len=SUMMARY_LEN, quote_len=QUOTE_LEN,
                                              payload=json.dumps({"items": payload}, ensure_ascii=False)))
-    rows: list = []
+    rows_by_uid: dict[str, dict] = {}
     for chunk, reply in zip(chunks, ask_all(ask, prompts, "kg_extract"), strict=True):
-        rows += [r for r in reply.get("items") or [] if isinstance(r, dict) and r.get("uid") in chunk]
+        chunk_set = set(chunk)
+        for r in reply.get("items") or []:
+            if isinstance(r, dict) and r.get("uid") in chunk_set and r["uid"] not in rows_by_uid:
+                rows_by_uid[r["uid"]] = r
     kept = dropped = 0
-    with con.transaction(), con.cursor() as cur:
-        forget(con, *todo)
-        for row in rows:
-            item = todo.get(row.get("uid")) if isinstance(row, dict) else None
-            if item is None:
-                continue
-            events, lost = _events_of(row, article(item))
-            dropped += lost
-            for summary, quote, ents in events:
-                eid = con.execute("INSERT INTO events(uid, date, summary, quote) VALUES (%s,%s,%s,%s) RETURNING id",
-                                  (item["uid"], stamp, summary, quote)).fetchone()[0]
-                cur.executemany("INSERT INTO mentions(event, key, name, type) VALUES (%s,%s,%s,%s)",
-                                [(eid, k, n, t) for k, (n, t) in ents.items()])
-                kept += 1
-        cur.executemany(
-            """INSERT INTO items(uid, date, title, url, source, version) VALUES (%s,%s,%s,%s,%s,%s)
-               ON CONFLICT (uid) DO UPDATE SET date=EXCLUDED.date, title=EXCLUDED.title, url=EXCLUDED.url,
-                   source=EXCLUDED.source, version=EXCLUDED.version""",
-            [(uid, stamp, i.get("title", ""), i.get("url", ""), i.get("source", ""), VERSION)
-             for uid, i in todo.items()])
-    return {"items": len(todo), "extracted": kept, "dropped": dropped}
+    if rows_by_uid:
+        with con.transaction(), con.cursor() as cur:
+            # 只更新模型實際回覆的 uid，避免批次截斷時誤把漏吐的項目永久標記成已完成
+            forget(con, *rows_by_uid)
+            for uid, row in rows_by_uid.items():
+                item = todo[uid]
+                events, lost = _events_of(row, article(item), aliases)
+                dropped += lost
+                for summary, quote, ents in events:
+                    eid = con.execute("INSERT INTO events(uid, date, summary, quote) VALUES (%s,%s,%s,%s) RETURNING id",
+                                      (uid, stamp, summary, quote)).fetchone()[0]
+                    cur.executemany("INSERT INTO mentions(event, key, name, type) VALUES (%s,%s,%s,%s)",
+                                    [(eid, k, n, t) for k, (n, t) in ents.items()])
+                    kept += 1
+            cur.executemany(
+                """INSERT INTO items(uid, date, title, url, source, version) VALUES (%s,%s,%s,%s,%s,%s)
+                   ON CONFLICT (uid) DO UPDATE SET date=EXCLUDED.date, title=EXCLUDED.title, url=EXCLUDED.url,
+                       source=EXCLUDED.source, version=EXCLUDED.version""",
+                [(uid, stamp, todo[uid].get("title", ""), todo[uid].get("url", ""), todo[uid].get("source", ""), VERSION)
+                 for uid in rows_by_uid])
+    return {"items": len(rows_by_uid), "extracted": kept, "dropped": dropped}
 
 
 def ask_all(ask: Ask, prompts: list[str], stage: str) -> list[dict]:
@@ -243,6 +260,7 @@ def relate(con: psycopg.Connection, stamp: str, texts: dict[str, str], ask: Ask)
             payload = {"pairs": chunk, "texts": {p["uid"]: texts.get(p["uid"], "")[:TEXT_LIMIT] for p in chunk}}
             prompts.append(RELATE_PROMPT.format(payload=json.dumps(payload, ensure_ascii=False)))
         replies = [link for reply in ask_all(ask, prompts, "kg_relate") for link in reply.get("links") or []]
+        seen_links: set[tuple[int, int, str]] = set()
         for link in replies:
             new, old, kind = (link.get(k) for k in ("new", "old", "kind")) if isinstance(link, dict) else (None,) * 3
             quote = str(link.get("quote") or "").strip()[:QUOTE_LEN] if isinstance(link, dict) else ""
@@ -250,6 +268,10 @@ def relate(con: psycopg.Connection, stamp: str, texts: dict[str, str], ask: Ask)
                     kind in NEEDS_QUOTE and not grounded(quote, texts.get(offered[new][1], ""))):
                 rejected += 1
                 continue
+            key = (new, old, kind)
+            if key in seen_links:
+                continue
+            seen_links.add(key)
             rows.append((new, old, kind, quote, stamp))
     if rows or pending:
         with con.transaction(), con.cursor() as cur:
@@ -273,14 +295,14 @@ def background(con: psycopg.Connection, stamp: str, root: Path, flags: dict[str,
     if keys:
         since = (date.fromisoformat(stamp) - timedelta(days=CONTEXT_DAYS)).isoformat()
         rows = list(con.execute(
-            """SELECT e.id, e.date, e.summary, i.title, i.url, i.source, string_agg(DISTINCT m.name, ','), COUNT(DISTINCT m.key) AS shared
+            """SELECT e.id, e.date, e.summary, i.title, i.url, i.source, array_agg(DISTINCT m.name), COUNT(DISTINCT m.key) AS shared
                FROM events e JOIN mentions m ON m.event=e.id JOIN items i ON i.uid=e.uid
                WHERE m.key = ANY(%s) AND e.date >= %s AND e.date < %s
                GROUP BY e.id, i.uid
                ORDER BY EXISTS(SELECT 1 FROM links l WHERE l.dst=e.id AND l.date=%s) DESC, shared DESC, e.date DESC
                LIMIT %s""", (keys, since, stamp, stamp, MAX_BACKGROUND)))
         status = statuses(con, [r[0] for r in rows], flags)
-        counts = sources_many(con, {r[0]: r[5] for r in rows})
+        counts = sources_many(con, {r[0]: r[5] for r in rows}, flags)
         today_links: dict[int, list[dict]] = {}
         for dst, kind, uid in con.execute(
                 "SELECT l.dst, l.kind, e.uid FROM links l JOIN events e ON e.id=l.src WHERE l.date=%s", (stamp,)):
@@ -288,8 +310,9 @@ def background(con: psycopg.Connection, stamp: str, root: Path, flags: dict[str,
         for eid, day, summary, title, url, source, names, _ in rows:
             if status[eid] == "invalid":
                 continue
+            ent_names = list(names) if isinstance(names, (list, tuple)) else str(names).split(",")
             events.append({"date": day, "summary": summary, "title": title, "url": url, "source": source,
-                           "entities": names.split(","), "status": status[eid], "sources": counts[eid],
+                           "entities": ent_names, "status": status[eid], "sources": counts[eid],
                            "related_today": today_links.get(eid, [])})
     corrections = []
     hits = list(con.execute(
@@ -298,8 +321,12 @@ def background(con: psycopg.Connection, stamp: str, root: Path, flags: dict[str,
            WHERE l.date=%s AND l.kind IN ('contradict', 'retract')""", (stamp,)))
     status = statuses(con, [h[0] for h in hits], flags)
     reported = reported_uids(root, stamp) if hits else set()  # 多數日子沒有矛盾／撤回，不必讀遍舊報告
+    seen_corr: set[int] = set()
     for dst, kind, quote, by_uid, uid, day, summary, title, url, source in hits:
+        if dst in seen_corr:
+            continue
         if uid in reported and status[dst] != "active" and flags.get(by_uid) != "wrong":
+            seen_corr.add(dst)
             corrections.append({"date": day, "summary": summary, "title": title, "url": url, "source": source,
                                 "status": status[dst], "kind": kind, "by_uid": by_uid, "evidence": quote})
     return {"date": stamp, "note": NOTE, "events": events, "corrections": corrections}
@@ -315,13 +342,14 @@ def load_items(root: Path, stamp: str) -> list[dict]:
     return items_of(json.loads((root / "data" / "curated" / f"{stamp}.json").read_text(encoding="utf-8")))
 
 
-def grow(con: psycopg.Connection, stamp: str, items: list[dict], ask: Ask) -> dict:
-    return {**extract(con, stamp, items, ask), **relate(con, stamp, {i["uid"]: article(i) for i in items}, ask)}
+def grow(con: psycopg.Connection, stamp: str, items: list[dict], ask: Ask,
+         root: Path = ROOT) -> dict:
+    return {**extract(con, stamp, items, ask, root=root), **relate(con, stamp, {i["uid"]: article(i) for i in items}, ask)}
 
 
 def edition(now: datetime | None = None) -> str:
     """下一份晨報的日期：NEWSLETTER_RUN_AT（預設 08:00）之前是今天，之後是明天。"""
-    now = now or datetime.now(metrics.TZ)
+    now = now or datetime.now(tz(ROOT))
     h, m = os.environ.get("NEWSLETTER_RUN_AT", "08:00").split(":")
     day = now.date() + timedelta(days=1) if now.time() >= time(int(h), int(m)) else now.date()
     return day.isoformat()
@@ -337,7 +365,7 @@ def grow_pool(root: Path, stamp: str, ask: Ask) -> dict:
     with locked(root / "state" / "kg"):
         con = kg_store.connect()
         try:
-            return grow(con, stamp, items, ask)
+            return grow(con, stamp, items, ask, root=root)
         finally:
             con.close()
 
@@ -348,7 +376,7 @@ def build(root: Path, stamp: str, ask: Ask) -> dict:
         items = load_items(root, stamp)
         con = kg_store.connect()
         try:
-            stats = grow(con, stamp, items, ask)
+            stats = grow(con, stamp, items, ask, root=root)
             bg = background(con, stamp, root, kg_flags.read(root / "state" / "kg_flags.jsonl"))
         finally:
             con.close()
@@ -377,7 +405,7 @@ def rebuild(root: Path, ask: Ask) -> int:
             kg_store.load(con, {t: [] for t in TABLES})
             for path in sorted((root / "data" / "curated").glob("*.json")):
                 items = items_of(json.loads(path.read_text(encoding="utf-8")))
-                stats = grow(con, path.stem, items, ask)
+                stats = grow(con, path.stem, items, ask, root=root)
                 print(f"[kg] {path.stem} {json.dumps(stats, ensure_ascii=False)}", file=sys.stderr)
         finally:
             con.close()
@@ -406,9 +434,55 @@ def import_sqlite(path: Path, root: Path = ROOT) -> int:
             kg_store.load(con, data)
         finally:
             con.close()
-    counts = {t: len(data[t]) for t in TABLES}
+    counts = {t: len(data.get(t, ())) for t in TABLES}
     print(f"[kg] 已匯入 {path}：{json.dumps(counts, ensure_ascii=False)}", file=sys.stderr)
     return 0
+
+
+def register_alias(alias_name: str, canonical_name: str, root: Path = ROOT) -> int:
+    """新增一條實體別名並立刻歸併既有 mentions（例如 --alias 輝達 NVIDIA）。"""
+    akey, ckey = norm(alias_name), norm(canonical_name)
+    if not akey or not ckey or akey == ckey:
+        print("別名與正名不可為空或正規化後相同", file=sys.stderr)
+        return 2
+    with locked(root / "state" / "kg"):
+        con = kg_store.connect()
+        try:
+            kg_store.sync_aliases(con, {akey: (ckey, canonical_name.strip())})
+            merged = kg_store.merge_aliases(con)
+        finally:
+            con.close()
+    print(f"[kg] 已登記別名 {alias_name} → {canonical_name}（歸併 {merged} 筆 mentions）", file=sys.stderr)
+    return 0
+
+
+def merge_aliases_cmd(root: Path = ROOT) -> int:
+    """從 config/entity_aliases.json 同步並歸併既有 mentions。"""
+    with locked(root / "state" / "kg"):
+        con = kg_store.connect()
+        try:
+            _load_aliases(con, root)
+            merged = kg_store.merge_aliases(con)
+        finally:
+            con.close()
+    print(f"[kg] 已依別名表歸併 {merged} 筆 mentions", file=sys.stderr)
+    return 0
+
+
+def _offline_cmd(args: argparse.Namespace, ap: argparse.ArgumentParser) -> int | None:
+    if args.flag:
+        uid, flag = args.flag
+        if not re.fullmatch(r"[0-9a-f]{16}", uid) or flag not in ("wrong", "trusted", "clear"):
+            ap.error("--flag <16 位 uid> wrong|trusted|clear")
+        kg_flags.append(uid, "" if flag == "clear" else flag)
+        return 0
+    if args.alias:
+        return register_alias(args.alias[0], args.alias[1], ROOT)
+    if args.merge_aliases:
+        return merge_aliases_cmd(ROOT)
+    if args.import_sqlite:
+        return import_sqlite(Path(args.import_sqlite), ROOT)
+    return None
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -417,16 +491,12 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--rebuild", action="store_true", help="清空 KG（Postgres，NEWSLETTER_DATABASE_URL），依日期重跑 data/curated/ 全部")
     ap.add_argument("--pool", action="store_true", help="萃取白天的候選池 data/pool.json，記在下一份晨報的日期")
     ap.add_argument("--flag", nargs=2, metavar=("UID", "wrong|trusted|clear"), help="標記某則的事實判定")
+    ap.add_argument("--alias", nargs=2, metavar=("ALIAS", "CANONICAL"), help="登記實體別名並歸併既有紀錄（不需要 LLM 認證）")
+    ap.add_argument("--merge-aliases", action="store_true", help="依 config/entity_aliases.json 歸併既有紀錄（不需要 LLM 認證）")
     ap.add_argument("--import-sqlite", metavar="PATH", help="一次性把舊的 state/kg.sqlite 匯入 Postgres（不需要 Claude 認證）")
     args = ap.parse_args(argv)
-    if args.flag:
-        uid, flag = args.flag
-        if not re.fullmatch(r"[0-9a-f]{16}", uid) or flag not in ("wrong", "trusted", "clear"):
-            ap.error("--flag <16 位 uid> wrong|trusted|clear")
-        kg_flags.append(uid, "" if flag == "clear" else flag)
-        return 0
-    if args.import_sqlite:
-        return import_sqlite(Path(args.import_sqlite), ROOT)
+    if (rc := _offline_cmd(args, ap)) is not None:
+        return rc
     if not runner.ready():
         print(runner.unavailable_hint(), file=sys.stderr)
         return 2
@@ -440,7 +510,7 @@ def main(argv: list[str] | None = None) -> int:
         metrics.record("kg_pool", edition=stamp, **stats)
         print(f"[kg] 候選池 → {stamp} {json.dumps(stats, ensure_ascii=False)}", file=sys.stderr)
     else:
-        prepare(args.date or f"{datetime.now(metrics.TZ):%Y-%m-%d}", auth.token)
+        prepare(args.date or f"{datetime.now(tz(ROOT)):%Y-%m-%d}", auth.token)
     return 0
 
 

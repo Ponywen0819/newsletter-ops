@@ -75,46 +75,62 @@ def parse_hhmm(value: str) -> time:
 
 
 def next_run_at(now: datetime, at: time, tz: ZoneInfo) -> datetime:
-    """now 之後（不含）的下一個 at。"""
-    local = now.astimezone(tz)
+    """now 之後（不含）的下一個 at（以 UTC 比較避免 DST 切換誤差）。"""
+    now_utc = now.astimezone(timezone.utc)
+    local = now_utc.astimezone(tz)
     run = datetime.combine(local.date(), at, tz)
-    return run if run > local else datetime.combine(local.date() + timedelta(days=1), at, tz)
+    return run if run.astimezone(timezone.utc) > now_utc else datetime.combine(local.date() + timedelta(days=1), at, tz)
 
 
 def due(now: datetime, record: dict | None, lock_held: bool, at: time, tz: ZoneInfo, *,  # noqa: PLR0913 since 是 keyword-only
         since: datetime | None = None) -> str | None:
     """現在該做什麼：None＝等下次、"busy"＝別條正在跑、"schedule"／"catchup"／"retry"＝現在跑（值就是 trigger）。
     since：開關最後一次從關變開的時間；今天的排定時間早於它＝關著時錯過的，不補跑、不重跑。"""
-    local = now.astimezone(tz)
+    now_utc = now.astimezone(timezone.utc)
+    local = now_utc.astimezone(tz)
     scheduled = datetime.combine(local.date(), at, tz)
-    if local < scheduled or (since is not None and scheduled < since):
+    sched_utc = scheduled.astimezone(timezone.utc)
+    if now_utc < sched_utc or (since is not None and sched_utc < since.astimezone(timezone.utc)):
         return None
     if record is not None and record.get("date") == f"{local:%Y-%m-%d}" and record.get("finished_at"):
         if record.get("exit_code") in NO_RETRY or record.get("trigger") == "retry":
             return None  # 成功、不該重跑、或已經重跑過：等明天
-        if now - datetime.fromisoformat(record["finished_at"]) < RETRY_AFTER:
+        try:
+            fin = datetime.fromisoformat(str(record["finished_at"]))
+            fin_utc = (fin if fin.tzinfo else fin.replace(tzinfo=timezone.utc)).astimezone(timezone.utc)
+        except ValueError:
+            fin_utc = datetime.min.replace(tzinfo=timezone.utc)
+        if now_utc - fin_utc < RETRY_AFTER:
             return None
         return "busy" if lock_held else "retry"
     if lock_held:
         return "busy"  # 包括「今天開始了還沒結束」：鎖被握著＝還在跑；鎖空著＝被打斷，下面重跑
-    return "catchup" if local - scheduled > CATCHUP_AFTER else "schedule"
+    return "catchup" if now_utc - sched_utc > CATCHUP_AFTER else "schedule"
 
 
 def round_due(now: datetime, rounds: tuple[time, ...], tz: ZoneInfo,
               since: datetime | None = None) -> str | None:
     """今天最近一個已經到了、還沒過 ROUND_GRACE（且不早於 since）的白天時間點（"YYYY-MM-DD HH:MM"），沒有就 None。"""
-    local = now.astimezone(tz)
-    past = [s for at in rounds if (s := datetime.combine(local.date(), at, tz)) <= local and (since is None or s >= since)]
-    if not past or local - max(past) > ROUND_GRACE:
+    now_utc = now.astimezone(timezone.utc)
+    local = now_utc.astimezone(tz)
+    since_utc = since.astimezone(timezone.utc) if since is not None else None
+    past = [s for at in rounds
+            if (s := datetime.combine(local.date(), at, tz)).astimezone(timezone.utc) <= now_utc
+            and (since_utc is None or s.astimezone(timezone.utc) >= since_utc)]
+    if not past:
         return None
-    return f"{max(past):%Y-%m-%d %H:%M}"
+    latest = max(past, key=lambda dt: dt.astimezone(timezone.utc))
+    if now_utc - latest.astimezone(timezone.utc) > ROUND_GRACE:
+        return None
+    return f"{latest:%Y-%m-%d %H:%M}"
 
 
 def check_due(now: datetime, last: dict | None, at: time, tz: ZoneInfo) -> bool:
     """今天排定時間到了、而且那之後還沒驗過。last 是 auth_health.read() 的結果。"""
-    local = now.astimezone(tz)
-    scheduled = datetime.combine(local.date(), at, tz)
-    return local >= scheduled and (last is None or last["at"] < scheduled)
+    now_utc = now.astimezone(timezone.utc)
+    local = now_utc.astimezone(tz)
+    sched_utc = datetime.combine(local.date(), at, tz).astimezone(timezone.utc)
+    return now_utc >= sched_utc and (last is None or last["at"].astimezone(timezone.utc) < sched_utc)
 
 
 def lock_held() -> bool:
@@ -263,11 +279,24 @@ class Service:
         self._ask_mu = threading.Lock()
         self._ask_proc: subprocess.Popen[bytes] | None = None
         self.schedule_path = self.state / "schedule.json"
+        self.round_slot_path = self.state / "round_slot"
         self._switches = self._load_switches()
+        self.round_slot = self._load_round_slot()
+
+    def _load_round_slot(self) -> str | None:
+        try:
+            text = self.round_slot_path.read_text(encoding="utf-8").strip()
+        except OSError:
+            return None
+        return text or None
+
+    def _save_round_slot(self, slot: str) -> None:
+        with contextlib.suppress(OSError):
+            atomic.write_text(self.round_slot_path, slot)
 
     def acquire_ask(self) -> bool:
         with self._ask_mu:
-            if self.asking:
+            if self.stop.is_set() or self.asking:
                 return False
             self.asking = True
             return True
@@ -306,9 +335,10 @@ class Service:
             out[k] = {"enabled": entry["enabled"], "since": since, "at": _parse_stored_at(k, entry.get("at"))}
         return out
 
-    def _save_switches(self) -> None:
+    def _save_switches(self, switches: dict[str, dict] | None = None) -> None:
+        src = self._switches if switches is None else switches
         payload: dict[str, dict] = {}
-        for k, v in self._switches.items():
+        for k, v in src.items():
             item: dict = {"enabled": v["enabled"], "since": v["since"].isoformat() if v["since"] is not None else None}
             if v["at"] is not None:
                 item["at"] = f"{v['at']:%H:%M}" if k == "daily" else [f"{t:%H:%M}" for t in v["at"]]
@@ -328,46 +358,60 @@ class Service:
             override = self._switches["rounds"]["at"]
             return self.rounds if override is None else override
 
-    def set_switch(self, name: str, enabled: bool) -> dict[str, bool]:
+    @staticmethod
+    def _validate_time_value(name: str, value: time | tuple[time, ...] | list[time] | None) -> time | tuple[time, ...] | None:
         if name not in SWITCHES:
             raise ValueError(f"開關只能是 {'、'.join(SWITCHES)}，收到「{name}」")
-        enabled = bool(enabled)
-        with self._mu:
-            cur = self._switches[name]
-            if cur["enabled"] != enabled:
-                if enabled:
-                    cur["since"] = datetime.now(timezone.utc)
-                cur["enabled"] = enabled
-                self._save_switches()
-            return {k: self._switches[k]["enabled"] for k in SWITCHES}
-
-    def set_time(self, name: str, value: time | tuple[time, ...] | list[time] | None) -> None:
-        if name not in SWITCHES:
-            raise ValueError(f"開關只能是 {'、'.join(SWITCHES)}，收到「{name}」")
-        parsed: time | tuple[time, ...] | None
         if value is None:
-            parsed = None
-        elif name == "daily":
+            return None
+        if name == "daily":
             if not isinstance(value, time):
                 raise ValueError("daily 的時間必須是 datetime.time 或 None")
-            parsed = value
-        else:
-            if not isinstance(value, (tuple, list)) or any(not isinstance(t, time) for t in value):
-                raise ValueError("rounds 的時間必須是 datetime.time 的序列或 None")
-            parsed = tuple(sorted(set(value)))
-            if not 0 < len(parsed) <= MAX_ROUNDS:
-                raise ValueError(f"rounds 需要 1~{MAX_ROUNDS} 個時間點")
+            return value
+        if not isinstance(value, (tuple, list)) or any(not isinstance(t, time) for t in value):
+            raise ValueError("rounds 的時間必須是 datetime.time 的序列或 None")
+        parsed = tuple(sorted(set(value)))
+        if not 0 < len(parsed) <= MAX_ROUNDS:
+            raise ValueError(f"rounds 需要 1~{MAX_ROUNDS} 個時間點")
+        return parsed
+
+    def apply_schedule(self, switches: dict[str, bool], times: dict[str, time | tuple[time, ...] | None]) -> None:
+        """原子套用排程變更：先寫檔成功再更新記憶體，避免寫檔失敗時記憶體與磁碟分歧。"""
+        for name in switches:
+            if name not in SWITCHES:
+                raise ValueError(f"開關只能是 {'、'.join(SWITCHES)}，收到「{name}」")
+        parsed_times = {name: self._validate_time_value(name, val) for name, val in times.items()}
         with self._mu:
-            cur = self._switches[name]
-            cur["at"] = parsed
-            cur["since"] = datetime.now(timezone.utc)
-            self._save_switches()
+            staged = {k: dict(v) for k, v in self._switches.items()}
+            now = datetime.now(timezone.utc)
+            changed = False
+            for name, raw_enabled in switches.items():
+                enabled = bool(raw_enabled)
+                if staged[name]["enabled"] != enabled:
+                    if enabled:
+                        staged[name]["since"] = now
+                    staged[name]["enabled"] = enabled
+                    changed = True
+            for name, parsed in parsed_times.items():
+                staged[name]["at"] = parsed
+                staged[name]["since"] = now
+                changed = True
+            if changed:
+                self._save_switches(staged)
+                self._switches = staged
+
+    def set_switch(self, name: str, enabled: bool) -> dict[str, bool]:
+        self.apply_schedule({name: bool(enabled)}, {})
+        return self.switches()
+
+    def set_time(self, name: str, value: time | tuple[time, ...] | list[time] | None) -> None:
+        self.apply_schedule({}, {name: value})
 
     def start(self, trigger: str, first: str | None = None, job: dict | None = None) -> dict | None:
         """背景跑一次；已經在跑（這個服務或別的程序）就回 None。first：從哪一步開始（沒給就依 trigger 決定）。
         job：手動的執行（POST /run），開始與結束都寫進 state/last_job.json。"""
         with self._mu:
-            if self.current is not None or lock_held():
+            if self.stop.is_set() or self.current is not None or lock_held():
                 return None
             self.current = {"kind": "run", "trigger": trigger, "started_at": daily.now_iso()}
             # 自動重跑從失敗的那步開始：send 沒寄出不必再花 token 重寫報告
@@ -400,18 +444,22 @@ class Service:
                     job = self._record_job(job, started_at=self.current["started_at"] if self.current else daily.now_iso(),
                                            finished_at=None, exit_code=None, log=self._rel(path), offset=start)
                 code = daily.run_pipeline([], log, trigger=trigger, stop=self.stop, start=first)
-                log.seek(start)
+                log.flush()
+                end = log.tell()
+                log.seek(max(start, end - 65536))
                 tail = log.read().splitlines()[-TAIL:]
             say(f"結束，exit {code}")
-            if code in AUTH_EXIT:
+            rec = daily.read_record()
+            if code in AUTH_EXIT and (rec is None or rec.get("step") == "write"):
                 auth_health.write(False, AUTH_EXIT[code], self.health)
             if code not in (0, daily.EXIT_BUSY):
                 print("\n".join(tail), flush=True)
-            if code == 0:
-                self.beat(True)
-            elif code not in (daily.EXIT_BUSY, daily.EXIT_STOPPED) and (trigger == "retry" or code in NO_RETRY):
-                self.notifier(failure_notice(code, daily.read_record(), tail, retried=trigger == "retry"))
-                self.beat(False)
+            if self.scheduled:
+                if code == 0:
+                    self.beat(True)
+                elif code not in (daily.EXIT_BUSY, daily.EXIT_STOPPED) and (trigger == "retry" or code in NO_RETRY):
+                    self.notifier(failure_notice(code, rec, tail, retried=trigger == "retry"))
+                    self.beat(False)
         finally:
             if job is not None:
                 with contextlib.suppress(OSError):
@@ -422,7 +470,7 @@ class Service:
     def start_job(self, job: dict) -> dict | None:
         """背景跑 JOBS 裡的一項；已經有東西在跑（這個服務或別的程序）就回 None。"""
         with self._mu:
-            if self.current is not None or lock_held():
+            if self.stop.is_set() or self.current is not None or lock_held():
                 return None
             self.current = {"kind": job["kind"], "trigger": job.get("trigger", "manual"), "started_at": daily.now_iso()}
             self._worker = threading.Thread(target=self._job, args=(job,))
@@ -492,13 +540,24 @@ class Service:
         with contextlib.suppress(OSError):
             if marker.read_text(encoding="utf-8").strip() == week:
                 return
-        notice = backup_notice(self.state / "feedback.jsonl", self.state / "feedback-backup.jsonl", f"{local:%Y-%m-%d}")
+        date_str = f"{local:%Y-%m-%d}"
+        notice = backup_notice(self.state / "feedback.jsonl", self.state / "feedback-backup.jsonl", date_str)
         flags = self.state / "kg_flags.jsonl"  # 「事實有誤」也是一則一則按出來的
-        if notice is not None and flags.exists():
+        if flags.exists():
             with lock.locked(flags):
-                atomic.write_text(copy := self.state / "kg_flags-backup.jsonl", flags.read_text(encoding="utf-8"))
-            notice["attachments"].append({"path": str(copy), "filename": f"kg_flags-{local:%Y-%m-%d}.jsonl"})
-            notice["text"] += "另一個附件是 state/kg_flags.jsonl（事實有誤的標記），還原方式相同。\n"
+                data = flags.read_bytes()
+            copy = self.state / "kg_flags-backup.jsonl"
+            atomic.write_text(copy, data.decode("utf-8", errors="replace"))
+            att = {"path": str(copy), "filename": f"kg_flags-{date_str}.jsonl"}
+            if notice is None:
+                rows = data.count(b"\n")
+                notice = {"subject": f"newsletter 事實標記備份 {date_str}（{rows} 列）",
+                          "text": f"附件是 state/kg_flags.jsonl（{rows} 列），每週日寄一次。\n"
+                                  "還原：把附件放回 volume 的 state/kg_flags.jsonl。\n",
+                          "attachments": [att]}
+            else:
+                notice["attachments"].append(att)
+                notice["text"] += "另一個附件是 state/kg_flags.jsonl（事實有誤的標記），還原方式相同。\n"
         if notice is not None and self.notifier(notice) is not False:
             atomic.write_text(marker, week)
 
@@ -523,6 +582,7 @@ class Service:
             job = {"id": secrets.token_hex(6), "requested_at": daily.now_iso(), "kind": "round", "trigger": "schedule"}
             if self.start_job(job) is not None:
                 self.round_slot = slot
+                self._save_round_slot(slot)
 
     def loop(self) -> None:
         if self.scheduled:
@@ -538,7 +598,10 @@ class Service:
         else:
             say("排程關閉（NEWSLETTER_SCHEDULE=off），只接受 POST /run 與 POST /job")
         while not self.stop.is_set():
-            self.tick(datetime.now(timezone.utc))
+            try:
+                self.tick(datetime.now(timezone.utc))
+            except Exception as exc:
+                say(f"tick 發生未預期錯誤（將於下輪重試）：{type(exc).__name__}: {exc}")
             self.stop.wait(TICK)
 
     def shutdown(self) -> None:
@@ -547,14 +610,14 @@ class Service:
         with self._ask_mu:
             proc = self._ask_proc
         if proc is not None:
-            with contextlib.suppress(OSError):
-                proc.kill()
+            daily._signal_proc(proc, signal.SIGKILL)
         if self._worker is not None:
             self._worker.join()
 
 
 class Handler(BaseHTTPRequestHandler):
     server_version = "worker"
+    timeout = 30
 
     def log_message(self, format: str, *args) -> None:
         if not getattr(self.server, "quiet", False):
@@ -567,10 +630,25 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Length", str(len(data)))
         self.send_header("Cache-Control", "no-store")
         self.end_headers()
-        self.wfile.write(data)
+        with contextlib.suppress(BrokenPipeError, ConnectionResetError, OSError):
+            self.wfile.write(data)
+
+    def _reject_cross_origin(self) -> bool:
+        """擋跨站瀏覽器 CSRF（<form> / no-cors fetch）；後端對後端呼叫不帶 Origin，不受影響。"""
+        origin = (self.headers.get("Origin") or "").strip()
+        sec_site = (self.headers.get("Sec-Fetch-Site") or "").strip().lower()
+        if sec_site == "cross-site":
+            self._send(403, {"error": "拒絕跨站請求"})
+            return True
+        if origin:
+            host = (self.headers.get("Host") or "").strip().lower()
+            if urlsplit(origin).netloc.lower() != host:
+                self._send(403, {"error": "拒絕跨站請求"})
+                return True
+        return False
 
     def do_GET(self) -> None:
-        if self.path == "/status":
+        if urlsplit(self.path).path.rstrip("/") == "/status":
             self._send(200, self.server.service.status())  # type: ignore[attr-defined]
         else:
             self._send(404, {"error": "not found"})
@@ -598,35 +676,26 @@ class Handler(BaseHTTPRequestHandler):
             self.wfile.write(line)
             self.wfile.flush()
 
-    def _stream_ask(self, proc: subprocess.Popen[bytes], timeout: float) -> None:
-        timed_out = threading.Event()
-
-        def on_timeout() -> None:
-            timed_out.set()
-            with contextlib.suppress(OSError):
-                proc.kill()
-
-        timer = threading.Timer(timeout, on_timeout)
-        timer.daemon = True
-        timer.start()
+    def _stream_ask(self, proc: subprocess.Popen[bytes], timeout: float,
+                    timed_out: threading.Event) -> None:
         saw_final = False
         disconnected = False
+        assert proc.stdout is not None
+        for raw in proc.stdout:
+            try:
+                self.wfile.write(raw)
+                self.wfile.flush()
+            except (BrokenPipeError, ConnectionResetError, OSError):
+                disconnected = True
+                daily._signal_proc(proc, signal.SIGKILL)
+                break
+            if _is_final_event(raw):
+                saw_final = True
         try:
-            assert proc.stdout is not None
-            for raw in proc.stdout:
-                try:
-                    self.wfile.write(raw)
-                    self.wfile.flush()
-                except (BrokenPipeError, ConnectionResetError, OSError):
-                    disconnected = True
-                    with contextlib.suppress(OSError):
-                        proc.kill()
-                    break
-                if _is_final_event(raw):
-                    saw_final = True
-        finally:
-            timer.cancel()
-        code = proc.wait()
+            code = proc.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            daily._signal_proc(proc, signal.SIGKILL)
+            code = proc.wait(timeout=5)
         if not disconnected and not saw_final:
             if timed_out.is_set():
                 self._write_ndjson({"type": "error", "kind": "timeout", "message": f"追問超過 {timeout} 秒，已停止"})
@@ -642,10 +711,21 @@ class Handler(BaseHTTPRequestHandler):
             self._send(409, {"error": "另一個追問正在進行，請稍候"})
             return
         proc: subprocess.Popen[bytes] | None = None
+        timer: threading.Timer | None = None
+        timed_out = threading.Event()
         try:
+            popen_kw: dict = {"start_new_session": True} if os.name != "nt" else {}
             proc = subprocess.Popen(service.ask_cmd, cwd=service.root, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                                    env={**os.environ, "PYTHONUTF8": "1"})
+                                    env={**os.environ, "PYTHONUTF8": "1"}, **popen_kw)
             service.set_ask_proc(proc)
+
+            def on_timeout() -> None:
+                timed_out.set()
+                daily._signal_proc(proc, signal.SIGKILL)
+
+            timer = threading.Timer(ASK_TIMEOUT, on_timeout)
+            timer.daemon = True
+            timer.start()
             assert proc.stdin is not None
             with contextlib.suppress(BrokenPipeError, OSError):
                 proc.stdin.write(body)
@@ -656,18 +736,20 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header("Cache-Control", "no-store")
             self.send_header("Connection", "close")
             self.end_headers()
-            self._stream_ask(proc, ASK_TIMEOUT)
+            self._stream_ask(proc, ASK_TIMEOUT, timed_out)
         finally:
+            if timer is not None:
+                timer.cancel()
             if proc is not None:
                 if proc.poll() is None:
-                    with contextlib.suppress(OSError):
-                        proc.kill()
+                    daily._signal_proc(proc, signal.SIGKILL)
                 with contextlib.suppress(OSError, subprocess.TimeoutExpired):
                     proc.wait(timeout=5)
                 if proc.stdout is not None:
                     with contextlib.suppress(OSError):
                         proc.stdout.close()
             service.release_ask()
+
     def _post_schedule(self, service: Service, raw_query: str) -> None:
         if not service.scheduled:
             self._send(403, {"error": "排程已由 NEWSLETTER_SCHEDULE=off 關閉，無法修改排程"})
@@ -677,10 +759,7 @@ class Handler(BaseHTTPRequestHandler):
         except ValueError as exc:
             self._send(400, {"error": str(exc)})
             return
-        for k, enabled in switches.items():
-            service.set_switch(k, enabled)
-        for k, value in times.items():
-            service.set_time(k, value)
+        service.apply_schedule(switches, times)
         self._send(200, {
             "switches": service.switches(),
             "run_at": f"{service.run_at():%H:%M}",
@@ -688,6 +767,8 @@ class Handler(BaseHTTPRequestHandler):
         })
 
     def do_POST(self) -> None:
+        if self._reject_cross_origin():
+            return
         url = urlsplit(self.path)
         service: Service = self.server.service  # type: ignore[attr-defined]
         if url.path == "/ask":
@@ -737,8 +818,13 @@ def _is_final_event(line: bytes) -> bool:
     return isinstance(ev, dict) and ev.get("type") in ("done", "error")
 
 
+class WorkerHTTPServer(ThreadingHTTPServer):
+    daemon_threads = True
+    request_queue_size = 64
+
+
 def make_server(service: Service, host: str, port: int, quiet: bool = False) -> ThreadingHTTPServer:
-    server = ThreadingHTTPServer((host, port), Handler)
+    server = WorkerHTTPServer((host, port), Handler)
     server.service = service  # type: ignore[attr-defined]
     server.quiet = quiet  # type: ignore[attr-defined]
     return server
@@ -746,7 +832,7 @@ def make_server(service: Service, host: str, port: int, quiet: bool = False) -> 
 
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description="worker 常駐服務：每日排程與內網 API")
-    ap.add_argument("--host", default="0.0.0.0", help="容器內綁全部介面；compose 不 publish 這個 port")
+    ap.add_argument("--host", default="127.0.0.1", help="預設 127.0.0.1；容器部署由 Dockerfile 明確傳 0.0.0.0")
     ap.add_argument("--port", type=int, default=int(os.environ.get("NEWSLETTER_WORKER_PORT", DEFAULT_PORT)))
     ap.add_argument("--once", action="store_true", help="跑一次每日流程就結束，輸出印在終端機；其餘參數轉給 newsletter-collect")
     args, rest = ap.parse_known_args(argv)
@@ -754,6 +840,8 @@ def main(argv: list[str] | None = None) -> int:
         return daily.run_pipeline(rest, sys.stderr)
     if rest:
         ap.error(f"不認得的參數：{' '.join(rest)}（只有 --once 會把參數轉給 newsletter-collect）")
+    if args.host not in ("127.0.0.1", "localhost", "::1"):
+        say(f"綁在 {args.host}：worker API 不做身分驗證，請確認僅暴露於受信任內網")
     times = {}
     for name, default in (("NEWSLETTER_RUN_AT", "08:00"), ("NEWSLETTER_AUTH_CHECK_AT", "07:30")):
         try:
@@ -774,9 +862,10 @@ def main(argv: list[str] | None = None) -> int:
         signal.signal(sig, lambda *_: service.stop.set())
     say(f"http://{args.host}:{args.port}/status")
     service.loop()
-    say("收到停止，等執行中的 pipeline 收尾")
-    service.shutdown()
+    say("收到停止，關閉 API 並等執行中的 pipeline 收尾")
     server.shutdown()
+    server.server_close()
+    service.shutdown()
     return 0
 
 

@@ -3,13 +3,13 @@
 runner 定義的契約，是 runner 唯一的後端（claude 後端已移除）。
 
 設定（環境變數）：
-  NEWSLETTER_LLM_BASE_URL   本地模型端點，預設 http://user-ubuntu:8080/v1
+  NEWSLETTER_LLM_BASE_URL   本地模型端點，預設 http://127.0.0.1:8080/v1
   NEWSLETTER_LLM_MODEL      模型名，預設 Qwen4-35B-A3B
   NEWSLETTER_LLM_API_KEY    本地伺服器金鑰（必填；值不要進版控）
 
-依賴：hermes-agent 不在預設依賴（repo 很大、拖進 uv lock 會很慢），部署映像另裝：
-  uv pip install "hermes-agent @ git+https://github.com/NousResearch/hermes-agent.git@a6a705983d77be85fa50121eb5f7768f4f6c321d"
-  （DuckDuckGo 搜尋後端另需：uv pip install ddgs）
+依賴：hermes-agent 不在預設依賴（repo 很大、拖進 uv lock 會很慢），且其 setup.py 禁止建 wheel、
+依賴宣告限制 python_version >= 3.14；部署映像以 Python 3.14 shallow fetch 單一 commit 後採
+editable 安裝（見 Dockerfile 與 packages/llm/README.md），搜尋後端另裝 ddgs。
 本模組延遲 import hermes，單測不裝它也跑得動。
 
 實測依據（spikes/001、002，結論見 spikes/*/README.md）：
@@ -23,15 +23,66 @@ from __future__ import annotations
 
 import contextlib
 import functools
+import json
 import os
+import re
 import sys
+import threading
 import time
+import urllib.error
+import urllib.request
 from dataclasses import dataclass
 
 from newsletter_shared import ROOT
 
-DEFAULT_BASE_URL = "http://user-ubuntu:8080/v1"
+DEFAULT_BASE_URL = "http://127.0.0.1:8080/v1"
 DEFAULT_MODEL = "Qwen4-35B-A3B"
+DEFAULT_CHAT_TIMEOUT = 180.0
+_DIRECT_CHAT_JSON_TAGS = frozenset({"cluster", "kg"})
+
+_REGISTRY_LOCK = threading.Lock()
+_STDOUT_STATE = threading.local()
+_STDOUT_LOCK = threading.Lock()
+_STDOUT_REF: dict = {"count": 0, "real": None}
+
+
+class _ThreadLocalStdout:
+    """在呼叫 Hermes 期間，把目前執行緒意外寫到 sys.stdout 的狀態列導向 stderr，不影響其他執行緒。"""
+
+    def __init__(self, real) -> None:
+        self._real = real
+
+    def _target(self):
+        return getattr(_STDOUT_STATE, "target", None) or self._real
+
+    def write(self, s: str) -> int:
+        return self._target().write(s)
+
+    def flush(self) -> None:
+        self._target().flush()
+
+    def __getattr__(self, name: str):
+        return getattr(self._real, name)
+
+
+@contextlib.contextmanager
+def _isolate_stdout():
+    with _STDOUT_LOCK:
+        if _STDOUT_REF["count"] == 0:
+            _STDOUT_REF["real"] = sys.stdout
+            sys.stdout = _ThreadLocalStdout(_STDOUT_REF["real"])
+        _STDOUT_REF["count"] += 1
+    prev = getattr(_STDOUT_STATE, "target", None)
+    _STDOUT_STATE.target = sys.stderr
+    try:
+        yield
+    finally:
+        _STDOUT_STATE.target = prev
+        with _STDOUT_LOCK:
+            _STDOUT_REF["count"] -= 1
+            if _STDOUT_REF["count"] == 0 and _STDOUT_REF["real"] is not None:
+                sys.stdout = _STDOUT_REF["real"]
+                _STDOUT_REF["real"] = None
 
 INSTALL_HINT = (
     "Hermes 後端不可用：缺 hermes-agent。部署映像請安裝 "
@@ -75,7 +126,7 @@ def _load():
         from run_agent import AIAgent
         from tools.registry import registry
     except ImportError as exc:
-        raise ImportError(INSTALL_HINT) from exc
+        raise ImportError(f"{INSTALL_HINT}（原因：{exc}）") from exc
     return (AIAgent, registry)
 
 
@@ -134,17 +185,23 @@ class HermesResult:
     api_error_status: int | None = None
 
 
+_AUTH_RE = re.compile(
+    r"(?:\b401\b(?![(\d])|\bunauthorized\b|\bauthentication(?:_failed)?\b|\bmissing or wrong api key\b|\binvalid[ _-]?api[ _-]?key\b)",
+    re.I,
+)
+_QUOTA_RE = re.compile(
+    r"(?:\b429\b|\brate[ _-]?limit(?:ed|s)?\b|\bquota(?:[ _-]?(?:exceeded|exhausted))?\b|\binsufficient[ _-]?quota\b|\bbilling[ _-]?error\b|\bcredit[ _-]?balance\b)",
+    re.I,
+)
+
+
 def classify_failure(text: str) -> str:
     """失敗分類（auth/quota/other），對應 runner.failure 的 exit code 語義：
-    auth→5（要人改設定）、quota→6（等一會兒再試）、other→1。
-
-    hermes 的 result 沒有結構化錯誤碼，先以訊息字樣判斷（實測：金鑰錯→
-    「missing or wrong API key」＋401；伺服器過載→429/rate limit）。
-    字樣判準是過渡方案，step 2 用真實 fixture 收緊。"""
-    t = (text or "").lower()
-    if "401" in t or "unauthorized" in t or "authentication" in t or "api key" in t:
+    auth→5（要人改設定）、quota→6（等一會兒再試）、other→1。"""
+    t = text or ""
+    if _AUTH_RE.search(t):
         return "auth"
-    if "429" in t or "rate limit" in t or "quota" in t or "credit" in t:
+    if _QUOTA_RE.search(t):
         return "quota"
     return "other"
 
@@ -180,29 +237,32 @@ class _Accumulator:
             self.tools[cn] = prev
 
 
+def _resolve_tool(tool: str, custom_tool_names: frozenset, system_prompt: str | None) -> tuple[str | None, str | None]:
+    """單一工具名 → (toolset, unresolved_reason)。"""
+    if tool == "Skill":
+        return (None, None) if system_prompt else (None, "Skill（需要 system_prompt）")
+    if tool == "WebFetch":
+        return (CUSTOM_TOOLSET, None) if "web_fetch" in custom_tool_names else (None, "WebFetch（需要自訂 web_fetch 工具）")
+    if tool == "Read" and "read_file" in custom_tool_names:
+        return CUSTOM_TOOLSET, None
+    if tool in ("Write", "Edit") and "write_file" in custom_tool_names:
+        return CUSTOM_TOOLSET, None
+    ts = TOOLSET_FOR_CLAUDE_TOOL.get(tool)
+    return (ts, None) if ts is not None else (None, tool)
+
+
 def _toolsets_for(tools: list, custom_tool_names: frozenset = frozenset(),
                   system_prompt: str | None = None) -> tuple[list, list]:
     """claude 工具名列表 → (hermes toolsets, 尚未解析的工具名)。
-    Skill 由 system_prompt 注入補足（不需工具）；WebFetch 由自訂 web_fetch 工具補足。"""
+    Skill 由 system_prompt 注入補足；WebFetch 由自訂 web_fetch 補足；
+    若呼叫端提供沙盒化的自訂 read_file／write_file，則走 CUSTOM_TOOLSET 而非開放整組 Hermes file toolset。"""
     toolsets: list = []
     unresolved: list = []
     for t in tools or []:
-        if t == "Skill":
-            if system_prompt:
-                continue
-            unresolved.append("Skill（需要 system_prompt）")
-            continue
-        if t == "WebFetch":
-            if "web_fetch" in custom_tool_names:
-                if CUSTOM_TOOLSET not in toolsets:
-                    toolsets.append(CUSTOM_TOOLSET)
-                continue
-            unresolved.append("WebFetch（需要自訂 web_fetch 工具）")
-            continue
-        ts = TOOLSET_FOR_CLAUDE_TOOL.get(t)
-        if ts is None:
-            unresolved.append(t)
-        elif ts not in toolsets:
+        ts, bad = _resolve_tool(t, custom_tool_names, system_prompt)
+        if bad is not None:
+            unresolved.append(bad)
+        elif ts is not None and ts not in toolsets:
             toolsets.append(ts)
     return toolsets, unresolved
 
@@ -224,10 +284,11 @@ def _normalize(res: dict, model: str, acc: _Accumulator):
     usage.runner_label = "hermes"
     failed = bool(res.get("failed"))
     text = res.get("final_response") or ""
+    err_detail = text or str(res.get("error") or res.get("turn_exit_reason") or "")
     usage.result = HermesResult(
         is_error=failed,
         subtype="error" if failed else "success",
-        errors=[text[:300]] if failed and text else [],
+        errors=[err_detail[:300]] if failed and err_detail else [],
         result=text or None,
         session_id=res.get("session_id"),
         num_turns=int(res.get("api_calls") or 0),
@@ -241,14 +302,14 @@ def _normalize(res: dict, model: str, acc: _Accumulator):
         api_error_status=None,
     )
     if failed:
-        kind = classify_failure(text)
+        kind = classify_failure(err_detail)
         usage.error = {
             "auth": "authentication_failed",
             "quota": "rate_limit",
             "other": "server_error",
         }[kind]
-        usage.error_text = text[:300]
-    usage.models = {model: 1}
+        usage.error_text = err_detail[:300]
+    usage.models = {model: max(1, int(res.get("api_calls") or 1))}
     usage.calls = acc.calls
     usage.tools = acc.tools
     return usage
@@ -321,33 +382,171 @@ def _prepare(tools: list, custom_tools: list | None, system_prompt: str | None, 
     return toolsets, _Accumulator(on_tool=_on_tool if on_message is not None else None)
 
 
+def _unregister_custom_tools(registry, names: list[str]) -> None:
+    """run() 結束後移除這次註冊的自訂工具，避免外洩到同一程序的下一次呼叫。"""
+    if not names or registry is None:
+        return
+    unreg = getattr(registry, "unregister", None)
+    for name in names:
+        if callable(unreg):
+            with contextlib.suppress(Exception):
+                unreg(name)
+        else:
+            tools_map = getattr(registry, "_tools", None)
+            if isinstance(tools_map, dict):
+                tools_map.pop(name, None)
+
+
+def _chat_timeout() -> float:
+    raw = os.environ.get("NEWSLETTER_LLM_CHAT_TIMEOUT", "").strip()
+    if raw:
+        with contextlib.suppress(ValueError):
+            val = float(raw)
+            if val > 0:
+                return val
+    return DEFAULT_CHAT_TIMEOUT
+
+
+def _direct_chat_enabled() -> bool:
+    return os.environ.get("NEWSLETTER_LLM_DIRECT_CHAT", "1").strip().lower() not in ("0", "false", "off", "no")
+
+
+def _post_chat(url: str, api_key: str, payload: dict, timeout: float) -> dict:
+    body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+    req = urllib.request.Request(
+        url,
+        data=body,
+        method="POST",
+        headers={
+            "Content-Type": "application/json",
+            "Accept": "application/json",
+            "Authorization": f"Bearer {api_key}",
+        },
+    )
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        return json.loads(resp.read().decode("utf-8", errors="replace"))
+
+
+def _chat_usage_dict(raw_usage: dict) -> dict:
+    prompt_details = raw_usage.get("prompt_tokens_details") or {}
+    cached = prompt_details.get("cached_tokens", 0) or 0
+    return {
+        "input_tokens": raw_usage.get("prompt_tokens", 0) or 0,
+        "cache_creation_input_tokens": 0,
+        "cache_read_input_tokens": cached,
+        "output_tokens": raw_usage.get("completion_tokens", 0) or 0,
+    }
+
+
+def _chat_http_error(exc: urllib.error.HTTPError, usage) -> str:
+    code = exc.code
+    try:
+        detail = exc.read().decode("utf-8", errors="replace")[:300]
+    except Exception:
+        detail = str(exc)
+    msg = f"HTTP {code}: {detail}"
+    usage.result = HermesResult(
+        is_error=True, subtype="error", errors=[msg], result=None,
+        session_id=None, num_turns=0, usage={}, total_cost_usd=None,
+        api_error_status=code,
+    )
+    if code == 401:
+        usage.error, usage.error_text = "authentication_failed", msg
+    elif code == 429:
+        usage.error, usage.error_text = "rate_limit", msg
+    else:
+        kind = classify_failure(msg)
+        if kind != "other":
+            usage.error = {"auth": "authentication_failed", "quota": "rate_limit"}[kind]
+            usage.error_text = msg
+    return msg
+
+
+def run_chat(prompt: str, *, model: str | None = None, system_prompt: str | None = None,
+             json_mode: bool = False, timeout: float | None = None):
+    """直連 OpenAI 相容 /chat/completions 的輕量單輪路徑：略過 Hermes 約 13.8K token 的系統提示與工具表，
+    給 cluster／kg 等純結構化 JSON 抽取用。回傳 (usage, error, wall)，runner_label 記為 'chat'。"""
+    from newsletter_llm.runner import Usage
+
+    t0 = time.monotonic()
+    usage = Usage()
+    usage.runner_label = "chat"
+    cfg = config()
+    if err := config_error(cfg):
+        return usage, f"RuntimeError: {err}", time.monotonic() - t0
+    resolved_model = _resolve_model(model, cfg)
+    url = f"{cfg['base_url'].rstrip('/')}/chat/completions"
+    messages = []
+    if system_prompt:
+        messages.append({"role": "system", "content": system_prompt})
+    messages.append({"role": "user", "content": prompt})
+    payload: dict = {"model": resolved_model, "messages": messages, "temperature": 0}
+    if json_mode:
+        payload["response_format"] = {"type": "json_object"}
+    wait = timeout if timeout is not None else _chat_timeout()
+    try:
+        try:
+            data = _post_chat(url, cfg["api_key"], payload, wait)
+        except urllib.error.HTTPError as exc:
+            if json_mode and exc.code in (400, 422):
+                payload.pop("response_format", None)
+                data = _post_chat(url, cfg["api_key"], payload, wait)
+            else:
+                raise
+        choices = data.get("choices") or []
+        content = ((choices[0].get("message") or {}).get("content") if choices else None) or ""
+        usage.models = {resolved_model: 1}
+        usage.result = HermesResult(
+            is_error=False, subtype="success", errors=[], result=content,
+            session_id=data.get("id"), num_turns=1,
+            usage=_chat_usage_dict(data.get("usage") or {}), total_cost_usd=None,
+        )
+        return usage, None, time.monotonic() - t0
+    except urllib.error.HTTPError as exc:
+        return usage, _chat_http_error(exc, usage), time.monotonic() - t0
+    except Exception as exc:
+        error = f"{type(exc).__name__}: {exc}"
+        kind = classify_failure(error)
+        if kind != "other":
+            usage.error = {"auth": "authentication_failed", "quota": "rate_limit"}[kind]
+            usage.error_text = error[:300]
+        return usage, error, time.monotonic() - t0
+
+
 def run(prompt: str, *, tools: list, max_turns: int, token, tag: str,  # noqa: PLR0913
         on_message=None, system_prompt: str | None = None, custom_tools: list | None = None,
         **options):
     """與 runner.run 同契約回 (usage, error, wall)。token 被忽略（本地端沒有
     OAuth token 概念）；options 只認 model（claude 名會映射到本地模型）。
-    system_prompt：暫時性系統提示（如 writer 的 news-digest 規則）經
-    ephemeral_system_prompt 注入。custom_tools：[{"name","description",
-    "parameters","handler"}]，註冊進 newsletter toolset 供模型呼叫。
-
-    注意：in-process 跑，死 endpoint 的「等待網路」模式無法由本模組中斷，
-    靠外層（worker 每步時限）強制 kill。"""
+    不需工具的單輪請求（如 ask_json 的 cluster／kg）預設直連 /chat/completions（runner='chat'）
+    避開 Hermes 系統提示開銷；需要工具、串流回呼或 probe 時走 Hermes AIAgent。"""
+    if (not tools and not custom_tools and on_message is None and tag != "probe"
+            and _direct_chat_enabled() and options.get("direct_chat", True)):
+        json_mode = bool(options.get("json_mode", tag in _DIRECT_CHAT_JSON_TAGS))
+        return run_chat(prompt, model=options.get("model"), system_prompt=system_prompt,
+                        json_mode=json_mode)
     t0 = time.monotonic()
     usage = None
     error = None
+    registered_names: list[str] = []
+    registry = None
     try:
         AIAgent, registry = _load()
         cfg = config()
         err = config_error(cfg)
         if err:
             raise RuntimeError(err)
-        toolsets, acc = _prepare(tools, custom_tools, system_prompt, registry, on_message, tag)
         model = _resolve_model(options.get("model"), cfg)
-        params = _build_params(cfg, model, toolsets, registry, max_turns, acc, on_message, tag)
-        if system_prompt:
-            params["ephemeral_system_prompt"] = system_prompt
-        agent = AIAgent(**params)
-        res = agent.run_conversation(user_message=prompt)
+        with _REGISTRY_LOCK:
+            toolsets, acc = _prepare(tools, custom_tools, system_prompt, registry, on_message, tag)
+            registered_names = [ct["name"] for ct in (custom_tools or []) if isinstance(ct, dict) and ct.get("name")]
+            params = _build_params(cfg, model, toolsets, registry, max_turns, acc, on_message, tag)
+            if system_prompt:
+                params["ephemeral_system_prompt"] = system_prompt
+            with _isolate_stdout():
+                agent = AIAgent(**params)
+        with _isolate_stdout():
+            res = agent.run_conversation(user_message=prompt)
         usage = _normalize(res, model, acc)
         if on_message is not None:
             try:
@@ -361,15 +560,25 @@ def run(prompt: str, *, tools: list, max_turns: int, token, tag: str,  # noqa: P
         if usage is None:
             usage = Usage()
             usage.runner_label = "hermes"
+        kind = classify_failure(error)
+        if kind != "other":
+            usage.error = {"auth": "authentication_failed", "quota": "rate_limit"}[kind]
+            usage.error_text = error[:300]
+    finally:
+        if registered_names:
+            with _REGISTRY_LOCK:
+                _unregister_custom_tools(registry, registered_names)
     return usage, error, time.monotonic() - t0
 
 
 def probe() -> dict:
     """最小呼叫（無工具、1 輪）：驗證本地端可達＋金鑰正確。回傳
     {ok, kind, message, api_key_source}，auth_check 直接輸出這行 JSON。"""
+    if err := config_error():
+        return {"ok": False, "kind": "env", "message": err, "api_key_source": None}
     usage, error, _ = run(CHECK_PROMPT, tools=[], max_turns=1, token="", tag="probe")
     if usage.result is None:
-        return {"ok": False, "kind": "other",
+        return {"ok": False, "kind": usage.failure_kind(),
                 "message": error or "沒有收到結果", "api_key_source": None}
     if usage.result.is_error:
         return {"ok": False, "kind": usage.failure_kind(),

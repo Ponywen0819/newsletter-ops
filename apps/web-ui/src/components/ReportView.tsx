@@ -8,7 +8,7 @@ import { AskProvider, MAX_QUOTE_LEN, MAX_UIDS, useAskPrefill } from './AskContex
 import { BlockView, type RenderActions } from './BlockView'
 import { FactFlagButton } from './FactFlagButton'
 import { FeedbackButtons } from './FeedbackButtons'
-import { EXTERNAL, Inline } from './Inline'
+import { EXTERNAL, Inline, SAFE_HREF } from './Inline'
 
 type OnMark = (uid: string, mark: Mark) => void
 type OnFlag = (uid: string, flag: KgFlag | '') => void
@@ -45,11 +45,15 @@ function UnitView({ unit, sources, renderActions }: { unit: Unit; sources: Repor
         <>
           <h2>資料來源</h2>
           <ol className="sources">
-            {sources.map((source) => (
-              <li key={source.url}>
-                <a href={source.url} {...EXTERNAL}>
-                  {source.title}
-                </a>
+            {sources.map((source, i) => (
+              <li key={`${source.url}-${i}`}>
+                {SAFE_HREF.test(source.url) ? (
+                  <a href={source.url} {...EXTERNAL}>
+                    {source.title}
+                  </a>
+                ) : (
+                  source.title
+                )}
               </li>
             ))}
           </ol>
@@ -279,9 +283,19 @@ export function ReportView({
 }
 
 /** 晨報加上標記狀態與追問欄，以伺服器回傳的結果更新。 */
-export function ReportPanel({ date, marks: initial, flags: initialFlags = {}, ...rest }: ViewProps & { date?: string }) {
+export function ReportPanel({ date, marks: initial, flags: initialFlags = NO_FLAGS, ...rest }: ViewProps & { date?: string }) {
   const [marks, setMarks] = useState(initial)
+  const [seenMarks, setSeenMarks] = useState(initial)
+  if (seenMarks !== initial) {
+    setSeenMarks(initial)
+    setMarks(initial)
+  }
   const [flags, setFlags] = useState(initialFlags)
+  const [seenFlags, setSeenFlags] = useState(initialFlags)
+  if (seenFlags !== initialFlags) {
+    setSeenFlags(initialFlags)
+    setFlags(initialFlags)
+  }
   // 固定的函式：內文 memo 了，換掉它們就等於每次都重畫
   const onMark: OnMark = useCallback((uid, mark) => setMarks((current) => ({ ...current, [uid]: mark })), [])
   const onFlag: OnFlag = useCallback(

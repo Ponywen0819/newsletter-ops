@@ -100,10 +100,33 @@ export interface StatRow {
   neg: number
 }
 
+export interface SourceHealthRow {
+  name: string
+  status: 'failing' | 'degraded' | 'silent' | 'low_snr' | 'healthy'
+  runs: number
+  fetched: number
+  curated: number
+  dropped: number
+  errors: number
+  consecutive_errors: number
+  last_error: string
+  curated_rate: number
+  pos: number
+  neg: number
+  approval_rate: number | null
+}
+
+export interface InterestDrift {
+  suggest_boost: { term: string; pos: number; neg: number; rate: number }[]
+  noisy_keywords: { keyword: string; pos: number; neg: number; rate: number }[]
+}
+
 /** GET /api/feedback-stats：依來源／主題／關鍵字的正負面則數，則數多的在前 */
 export interface FeedbackStats {
   total: number
   groups: { source: StatRow[]; topic: StatRow[]; keyword: StatRow[] }
+  drift?: InterestDrift
+  source_health?: SourceHealthRow[]
 }
 
 /** GET /api/search?q=：含 q 的行（純文字），新到舊；超過上限時 truncated */
@@ -113,12 +136,7 @@ export interface SearchResult {
   truncated: boolean
 }
 
-export interface Session {
-  /** 這個請求是不是從本機來（經 Tunnel 進來的不算）；只有本機能看到「維運」 */
-  local: boolean
-}
-
-/** LLM 端點健康：worker 每天探測一次、結果寫進 state/auth_health.json（GET /api/auth-health，所有人都讀得到，所以不含探測細節） */
+/** LLM 端點健康：worker 每天探測一次、結果寫進 state/auth_health.json（GET /api/auth-health，不含探測細節） */
 export interface AuthHealth {
   /** state 的意思見 apps/web-server/README.md */
   state: 'ok' | 'expiring' | 'missing' | 'invalid' | 'unknown'
@@ -216,7 +234,7 @@ export interface KgEntities {
   entities: (KgEntityRef & { count: number; last: string })[]
 }
 
-/* ---------- /ops 維運（只限本機） ---------- */
+/* ---------- /ops 維運 ---------- */
 
 export type OpsKind = 'run' | 'kg-rebuild' | 'sources-check' | 'rewrite' | 'round' // rewrite：測試區由 devtools compare 發起；round：排程。頁面不提供這兩個的按鈕
 export type RunStep = 'collect' | 'write' | 'render' | 'send'

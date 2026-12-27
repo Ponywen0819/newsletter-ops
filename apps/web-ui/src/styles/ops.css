@@ -1,4 +1,4 @@
-/* /ops：維運（只限本機）。顏色只用 base.css 的變數，亮暗主題自動跟著換 */
+/* /ops：維運。顏色只用 base.css 的變數，亮暗主題自動跟著換 */
 .ops-nav {
   display: flex;
   flex-wrap: wrap;

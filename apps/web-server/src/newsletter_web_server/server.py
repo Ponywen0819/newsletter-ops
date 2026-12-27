@@ -3,6 +3,7 @@
 不做身分驗證：誰能連進來由前面的入口閘門決定（約定見 deploy/README.md「入口閘門的約定」）；這個服務只能放在它後面或本機。"""
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import re
@@ -119,17 +120,17 @@ def _record_uid(data: object, field: str, save: Callable[[str, str], dict]) -> d
 
 
 GET_ROUTES: dict[str, Callable[[Site, Query], dict]] = {
-    "/api/session": lambda _site, _q: {"local": True},  # 閘門在對外那一側改回 false（前端據此隱藏只限本機的連結）
     "/api/heartbeat": lambda _site, _q: {"ok": True},
     "/api/today": lambda site, _q: site.reports.today_payload(),
     "/api/reports": lambda site, _q: site.reports.list_payload(),
     "/api/auth-health": lambda site, _q: site.llm_health(),  # LLM 端點健康：所有人都讀得到
     "/api/feedback-stats": lambda site, _q: site.reports.feedback_stats(),
     "/api/asks": lambda site, q: site.asks.history(_param(q, "date")),
-    # 維運（只限本機，由閘門擋）
+    # 維運（與一般頁面整合在同一個站點，統一由外層入口閘門控管存取）
     "/api/ops": lambda site, _q: site.ops.status(),
     "/api/ops/config": lambda site, _q: site.ops.config(),
     "/api/ops/metrics": lambda site, q: site.ops.metrics(_param(q, "days", "14"), _param(q, "all", "0")),
+    "/api/ops/source-health": lambda site, q: site.reports.source_health_payload(_param(q, "days", "30")),
     "/api/search": lambda site, q: site.reports.search(_param(q, "q")),
     # 知識圖譜（唯讀）
     "/api/kg/entities": lambda site, q: site.kg.entities(_param(q, "q")),
@@ -179,7 +180,8 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header(name, value)
         self.end_headers()
         if not self.head_only:
-            self.wfile.write(data)
+            with contextlib.suppress(BrokenPipeError, ConnectionResetError, OSError):
+                self.wfile.write(data)
 
     def _send_json(self, status: int, payload: dict) -> None:
         self._send(status, json.dumps(payload, ensure_ascii=False), "application/json; charset=utf-8")
@@ -206,7 +208,8 @@ class Handler(BaseHTTPRequestHandler):
             self._send_shell()
         elif (found := self.site.static_file(path)) is not None:
             body, ctype, cache = found
-            self._send(200, body, ctype, cache)
+            extra = {"Content-Security-Policy": CSP} if ctype.startswith(("text/html", "image/svg+xml")) else None
+            self._send(200, body, ctype, cache, extra)
         elif "." in path.rsplit("/", 1)[-1]:  # 像檔案的路徑不回 HTML
             self._send(404, "not found")
         else:
@@ -234,6 +237,8 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_response(HTTPStatus.NOT_MODIFIED)
                 self.send_header("ETag", etag)
                 self.send_header("Cache-Control", "no-store")
+                self.send_header("X-Content-Type-Options", "nosniff")
+                self.send_header("Referrer-Policy", "no-referrer")
                 self.end_headers()
                 return
             self._send(200, body, "application/json; charset=utf-8", headers={"ETag": etag})
@@ -300,12 +305,21 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header("Referrer-Policy", "no-referrer")
             self.send_header("Connection", "close")
             self.end_headers()
+            saw_final = False
             try:
                 for line in resp:
                     text = line.strip()
                     if not text:
                         continue
+                    with contextlib.suppress(ValueError):
+                        ev = json.loads(text)
+                        if isinstance(ev, dict) and ev.get("type") in ("done", "error"):
+                            saw_final = True
                     self.wfile.write(b"data: " + text + b"\n\n")
+                    self.wfile.flush()
+                if not saw_final:
+                    err = json.dumps({"type": "error", "kind": "failed", "message": "追問串流意外中斷"}, ensure_ascii=False).encode("utf-8")
+                    self.wfile.write(b"data: " + err + b"\n\n")
                     self.wfile.flush()
             except (BrokenPipeError, ConnectionResetError, OSError):
                 pass
@@ -328,8 +342,13 @@ class Handler(BaseHTTPRequestHandler):
             self._send_json(500, {"error": "server error"})
 
 
+class WebHTTPServer(ThreadingHTTPServer):
+    daemon_threads = True
+    request_queue_size = 64
+
+
 def make_server(site: Site, host: str, port: int, quiet: bool = False) -> ThreadingHTTPServer:
-    server = ThreadingHTTPServer((host, port), Handler)
+    server = WebHTTPServer((host, port), Handler)
     server.site = site  # type: ignore[attr-defined]
     server.quiet = quiet  # type: ignore[attr-defined]
     return server

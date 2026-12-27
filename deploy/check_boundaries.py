@@ -29,7 +29,7 @@ MEMBERS = {
     "writer": (ROOT / "packages" / "writer", {"shared", "llm"}),
     "ask": (ROOT / "packages" / "ask", {"shared", "llm"}),
     "notify": (ROOT / "packages" / "notify", {"shared"}),
-    "web-server": (ROOT / "apps" / "web-server", {"shared", "llm"}),
+    "web-server": (ROOT / "apps" / "web-server", {"shared"}),
     "worker": (ROOT / "apps" / "worker", {"shared", "collect", "writer", "ask", "notify"}),
 }
 # 非 Python 模組：id → 目錄；不能被 Python import

@@ -20,12 +20,15 @@ from datetime import datetime
 from pathlib import Path
 
 from newsletter_llm import runner
-from newsletter_writer import kg, stories
-from newsletter_shared import ROOT, metrics
+from newsletter_shared import ROOT, atomic, grounding, metrics, tz
 from newsletter_shared.report_data import parse_report, uids_of
+from newsletter_writer import kg, stories
 
-TOOLS = ["Read", "Write", "Edit"]  # claude 詞彙；hermes 後端映射到檔案工具組。規則經系統提示注入，不用 Skill 工具
+TOOLS = ["Read", "Write", "Edit"]  # claude 詞彙；透過沙盒化自訂 read_file／write_file 實作（不開放整組 Hermes file toolset）
 PROMPT_PATH = ROOT / "packages" / "writer" / "prompts" / "news-digest.md"
+ALLOWED_READ_DIRS = ("reports", "data/curated", "data/stories", "data/kg")
+ALLOWED_READ_FILES = ("config/interests.md", "config/config.json")
+MAX_READ_CHARS = 120_000
 DEFAULT_MAX_TURNS = 30  # 正式機實測 8～11 回合（2026-11）；約 3 倍餘裕，也是失控時的花費上限
 
 PROMPT = """請依照系統提示中的 news-digest 規則，產出今天（{stamp}）的晨間簡報。專案根目錄 ROOT 就是目前的工作目錄（{root}）。
@@ -81,11 +84,87 @@ def coverage(root: Path, stamp: str) -> tuple[list[str], list[str], list[str]]:
             sorted(set(got) & optional))
 
 
+def check_grounding(root: Path, stamp: str) -> dict | None:
+    """若有當日 curated，檢查報告的 UID、外連網址與關鍵數字忠實度；缺檔回 None。"""
+    curated_path = root / "data" / "curated" / f"{stamp}.json"
+    report_path = root / "reports" / f"{stamp}.md"
+    if not curated_path.is_file() or not report_path.is_file():
+        return None
+    try:
+        curated = json.loads(curated_path.read_text(encoding="utf-8"))
+        kg_path = root / "data" / "kg" / f"{stamp}.json"
+        kg_bg = json.loads(kg_path.read_text(encoding="utf-8")) if kg_path.is_file() else None
+        return grounding.check_report(report_path.read_text(encoding="utf-8"), curated, kg_bg)
+    except (OSError, ValueError):
+        return None
+
+
 def report_check(root: Path, stamp: str) -> str | None:
-    """agent 的格式檢查（同 newsletter-report-check）：None 表示通過。"""
+    """agent 的格式與事實忠實度檢查（同 newsletter-report-check）：None 表示通過。"""
     if not (root / "reports" / f"{stamp}.md").exists():
         return f"找不到 reports/{stamp}.md"
-    return check_format(root, stamp)
+    if err := check_format(root, stamp):
+        return err
+    if res := check_grounding(root, stamp):
+        issues = [*res["errors"], *res["warnings"]]
+        if issues:
+            return "；".join(issues)
+    return None
+
+
+def read_file_tool(root: Path) -> dict:
+    """沙盒化讀檔工具：只允許讀 reports/、data/{curated,stories,kg}/ 與 config/{interests.md,config.json}，
+    絕不允許讀 .env、state/ 或程式碼。"""
+    resolved_root = root.resolve()
+    allowed_dirs = tuple((resolved_root / d).resolve() for d in ALLOWED_READ_DIRS)
+    allowed_files = frozenset((resolved_root / f).resolve() for f in ALLOWED_READ_FILES)
+
+    def handler(args: dict, **kw) -> str:
+        raw_path = str(args.get("file_path") or args.get("path") or "").strip()
+        if not raw_path:
+            return "read_file 缺少檔案路徑"
+        p = Path(raw_path)
+        target = (p if p.is_absolute() else resolved_root / p).resolve()
+        if target not in allowed_files and not any(target.is_relative_to(d) for d in allowed_dirs):
+            return "read_file 拒絕存取：只允許讀取晨報、當日素材與設定檔（禁止 .env、state/ 與原始碼）"
+        if not target.is_file():
+            return f"找不到檔案：{raw_path}"
+        try:
+            return target.read_text(encoding="utf-8", errors="replace")[:MAX_READ_CHARS]
+        except OSError as exc:
+            return f"無法讀取檔案：{exc}"
+
+    return {"name": "read_file",
+            "description": "唯讀查閱專案內的素材與興趣檔（限 reports/、data/curated/、data/stories/、data/kg/、config/interests.md）。",
+            "parameters": {"type": "object",
+                           "properties": {"file_path": {"type": "string", "description": "相對或絕對檔案路徑"}},
+                           "required": ["file_path"]},
+            "handler": handler}
+
+
+def write_file_tool(root: Path, stamp: str) -> dict:
+    """沙盒化寫檔工具：嚴格限制只能寫入 reports/<stamp>.md，防止 prompt injection 竄改 config／prompt／程式碼。"""
+    target = (root / "reports" / f"{stamp}.md").resolve()
+
+    def handler(args: dict, **kw) -> str:
+        raw_path = str(args.get("file_path") or args.get("path") or f"reports/{stamp}.md").strip()
+        p = Path(raw_path)
+        resolved = (p if p.is_absolute() else root.resolve() / p).resolve()
+        if resolved != target:
+            return f"write_file 拒絕存取：只能寫入 reports/{stamp}.md"
+        content = args.get("content")
+        if not isinstance(content, str):
+            return "write_file 需要字串欄位 content"
+        atomic.write_text(target, content)
+        return f"已寫入 reports/{stamp}.md（{len(content)} 字元）"
+
+    return {"name": "write_file",
+            "description": f"將完整晨報 Markdown 寫入 reports/{stamp}.md（只允許寫這個檔案）。",
+            "parameters": {"type": "object",
+                           "properties": {"file_path": {"type": "string", "description": f"固定為 reports/{stamp}.md"},
+                                          "content": {"type": "string", "description": "完整的晨報 Markdown 內容"}},
+                           "required": ["content"]},
+            "handler": handler}
 
 
 def report_check_tool(root: Path, stamp: str) -> dict:
@@ -109,6 +188,32 @@ def judge(usage: runner.Usage, sdk_error: str | None, stamp: str, started: float
     return 0, "ok", None
 
 
+def _curated_ready(root: Path, stamp: str) -> str | None:
+    curated = root / "data" / "curated" / f"{stamp}.json"
+    try:
+        items = json.loads(curated.read_text(encoding="utf-8")).get("items")
+    except (OSError, ValueError):
+        return f"找不到可讀的 {curated}"
+    return None if items else f"{curated.name} 沒有收錄項目（抓取全失敗時不寫報告）"
+
+
+def _log_coverage(root: Path, stamp: str) -> None:
+    missing, unknown, used = coverage(root, stamp)
+    metrics.record("coverage", missing=len(missing), unknown=len(unknown), near_misses_used=len(used))
+    if used:
+        print(f"[writer] 寫進 {len(used)} 則 near_misses：{', '.join(used)}", file=sys.stderr)
+    if missing:
+        print(f"[writer] ! 報告漏掉 {len(missing)} 則 curated 項目（收不到回饋）：{', '.join(missing)}", file=sys.stderr)
+    if unknown:
+        print(f"[writer] ! 報告有 {len(unknown)} 個 curated 裡沒有的 uid：{', '.join(unknown)}", file=sys.stderr)
+    if gr := check_grounding(root, stamp):
+        metrics.record("grounding", unknown_uids=len(gr["unknown_uids"]),
+                       url_mismatches=len(gr["url_mismatches"]),
+                       ungrounded_numbers=len(gr["ungrounded_numbers"]))
+        for line in (*gr["errors"], *gr["warnings"]):
+            print(f"[writer] ! grounding：{line}", file=sys.stderr)
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description="依當日 curated JSON 寫晨報")
     ap.add_argument("--max-turns", type=int, default=DEFAULT_MAX_TURNS)
@@ -123,13 +228,19 @@ def main(argv: list[str] | None = None) -> int:
     if auth is None:
         return 2
 
-    stamp = args.date or f"{datetime.now(metrics.TZ):%Y-%m-%d}"
+    stamp = args.date or f"{datetime.now(tz(ROOT)):%Y-%m-%d}"
+    if reason := _curated_ready(ROOT, stamp):
+        print(f"[writer] 失敗（exit 3）：{reason}", file=sys.stderr)
+        return 3
+
     kg.prepare(stamp, auth.token)
     stories.prepare(stamp, ROOT)
     started = time.time()
-    usage, sdk_error, wall = runner.run(PROMPT.format(stamp=stamp, root=ROOT), tools=TOOLS, max_turns=args.max_turns,
-                                        token=auth.token, tag="writer", system_prompt=load_skill_prompt(),
-                                        custom_tools=[report_check_tool(ROOT, stamp)])
+    usage, sdk_error, wall = runner.run(
+        PROMPT.format(stamp=stamp, root=ROOT), tools=TOOLS, max_turns=args.max_turns,
+        token=auth.token, tag="writer", system_prompt=load_skill_prompt(),
+        custom_tools=[report_check_tool(ROOT, stamp), read_file_tool(ROOT), write_file_tool(ROOT, stamp)],
+    )
     code, status, reason = judge(usage, sdk_error, stamp, started)
     if usage.result is not None:
         runner.log_usage(usage, wall, status, "claude", "writer")  # stage "claude" 是 metrics 的彙總類別名，沿用不改
@@ -138,14 +249,7 @@ def main(argv: list[str] | None = None) -> int:
     if code:
         print(f"[writer] 失敗（exit {code}）：{reason}", file=sys.stderr)
         return code
-    missing, unknown, used = coverage(ROOT, stamp)
-    metrics.record("coverage", missing=len(missing), unknown=len(unknown), near_misses_used=len(used))
-    if used:
-        print(f"[writer] 寫進 {len(used)} 則 near_misses：{', '.join(used)}", file=sys.stderr)
-    if missing:
-        print(f"[writer] ! 報告漏掉 {len(missing)} 則 curated 項目（收不到回饋）：{', '.join(missing)}", file=sys.stderr)
-    if unknown:
-        print(f"[writer] ! 報告有 {len(unknown)} 個 curated 裡沒有的 uid：{', '.join(unknown)}", file=sys.stderr)
+    _log_coverage(ROOT, stamp)
     return 0
 
 

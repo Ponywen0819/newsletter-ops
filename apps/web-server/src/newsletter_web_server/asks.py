@@ -1,6 +1,7 @@
 """晨報追問的轉發與歷史：POST /api/ask 轉給 worker 串流、GET /api/asks 讀 state/asks.jsonl。"""
 from __future__ import annotations
 
+import http.client
 import json
 import os
 import re
@@ -64,7 +65,7 @@ class Asks:
             if exc.code == HTTPStatus.CONFLICT:
                 raise ApiError(HTTPStatus.CONFLICT, msg or "另一個追問正在進行，請稍候") from None
             raise ApiError(HTTPStatus.BAD_GATEWAY, f"worker 回應 {exc.code}：{msg or ''}") from None
-        except OSError:
+        except (OSError, http.client.HTTPException):
             raise ApiError(HTTPStatus.SERVICE_UNAVAILABLE, "連不上 worker，無法追問") from None
         return resp
 

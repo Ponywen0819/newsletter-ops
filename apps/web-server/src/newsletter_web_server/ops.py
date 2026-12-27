@@ -2,11 +2,12 @@
 
 狀態與手動執行直接呼叫 worker 的 HTTP 介面（GET /status、POST /run、POST /job；Docker 部署時 web 與 worker 同在 be 網路）。
 最近一次手動執行的結果與上次每日流程從共用 volume 讀（state/last_job.json、state/last_run.json），worker 停了也看得到。
-只限本機：入口閘門在 Tunnel 那一側把 /ops 與 /api/ops* 擋掉（見 deploy/README.md「入口閘門的約定」），這裡不另外驗證。
+和晨報頁整合在同一個站點，統一由外層入口閘門控管存取（見 deploy/README.md），這裡不另外驗證。
 設定是唯讀的：config/ 跟著映像走（也在版控裡），要改就改 repo 再部署。
 """
 from __future__ import annotations
 
+import http.client
 import json
 import os
 import re
@@ -92,7 +93,7 @@ class Ops:
             except ValueError:
                 body = {}
             return exc.code, body if isinstance(body, dict) else {}
-        except (OSError, ValueError) as exc:  # URLError、逾時、回應不是 JSON
+        except (OSError, ValueError, http.client.HTTPException) as exc:  # URLError、逾時、連線中斷、回應不是 JSON
             raise ConnectionError(str(exc)) from None
 
     def _worker(self) -> dict:
@@ -118,9 +119,12 @@ class Ops:
             path = (self.root / rel).resolve()
             if not path.is_relative_to(logs):
                 return []
-            offset = job.get("offset") if isinstance(job.get("offset"), int) else 0
+            raw_offset = job.get("offset")
+            offset = raw_offset if isinstance(raw_offset, int) and not isinstance(raw_offset, bool) and raw_offset >= 0 else 0
             with path.open("rb") as fh:
                 size = fh.seek(0, 2)
+                if offset > size:
+                    offset = 0  # log 被截斷或輪替時退回讀檔尾
                 fh.seek(max(offset, size - LOG_TAIL_BYTES))
                 text = fh.read().decode("utf-8", errors="replace")
         except OSError:
