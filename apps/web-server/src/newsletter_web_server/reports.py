@@ -126,8 +126,9 @@ class Reports:
         self.today = today or (lambda: shared_today(root))
         self.feedback_path = root / "state" / "feedback.jsonl"
         self.flags_path = root / "state" / "kg_flags.jsonl"
+        self._uid_mu = threading.Lock()
         self._uid_index: tuple[tuple, dict[str, str]] = ((), {})
-        self._digests: FileCache[Digest] = FileCache(_digest)
+        self._digests: FileCache[Digest] = FileCache(_digest, 200)
         self._parsed: FileCache[tuple[dict, frozenset[str]] | ValueError] = FileCache(_parse, PARSED_CACHE)
         self._feedback: FileCache[dict[str, dict]] = FileCache(_feedback_rows)
         self._flags: FileCache[dict[str, str]] = FileCache(kg_flags.read)
@@ -151,18 +152,23 @@ class Reports:
             except OSError:
                 continue
         signature = tuple(stats)
-        cached_sig, cached = self._uid_index
-        if signature == cached_sig:
-            return cached
+        with self._uid_mu:
+            cached_sig, cached = self._uid_index
+            if signature == cached_sig:
+                return cached
         index: dict[str, str] = {}
+        had_error = False
         for date, *_ in stats:  # 新到舊：先寫進來的就是最新的
             try:
                 text = self._report_path(date).read_text(encoding="utf-8")
             except OSError:
+                had_error = True
                 continue
             for uid in report_data.extract_mark_uids(text):
                 index.setdefault(uid, date)
-        self._uid_index = (signature, index)
+        if not had_error:
+            with self._uid_mu:
+                self._uid_index = (signature, index)
         return index
 
     def _feedback_rows(self) -> dict[str, dict]:
@@ -191,11 +197,16 @@ class Reports:
             raise ApiError(HTTPStatus.INTERNAL_SERVER_ERROR, f"報告格式不符：{parsed}")
         report, shown = parsed
         dates = self.report_dates()  # 新到舊
-        i = dates.index(date)
+        try:
+            i = dates.index(date)
+            prev_date = dates[i + 1] if i + 1 < len(dates) else None
+            next_date = dates[i - 1] if i else None
+        except ValueError:
+            prev_date = next_date = None
         flags = self.flags()
         return {"date": date, "report": report, "marks": {u: m for u, m in self.marks().items() if u in shown},
                 "flags": {u: f for u, f in flags.items() if u in shown and f == "wrong"},
-                "prev": dates[i + 1] if i + 1 < len(dates) else None, "next": dates[i - 1] if i else None}
+                "prev": prev_date, "next": next_date}
 
     def run_record(self, date: str) -> dict | None:
         """worker 寫的 state/last_run.json，只回當天的；沒有或壞掉是 None。"""
@@ -216,7 +227,10 @@ class Reports:
             # 今天的還沒產出：附上最新一份，首頁直接顯示，不用再點一次
             payload = {"date": date, "report": None, "marks": {}, "flags": {}}
             if latest:
-                payload["fallback"] = self.report_payload(latest[0])
+                try:
+                    payload["fallback"] = self.report_payload(latest[0])
+                except NotFound:
+                    latest = latest[1:]
         return {**payload, "latest": latest[0] if latest else None, "run": self.run_record(date)}
 
     def _digest(self, date: str) -> Digest | None:

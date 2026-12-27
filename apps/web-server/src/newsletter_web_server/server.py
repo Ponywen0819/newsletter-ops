@@ -3,6 +3,7 @@
 不做身分驗證：誰能連進來由前面的入口閘門決定（約定見 deploy/README.md「入口閘門的約定」）；這個服務只能放在它後面或本機。"""
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import re
@@ -179,7 +180,8 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header(name, value)
         self.end_headers()
         if not self.head_only:
-            self.wfile.write(data)
+            with contextlib.suppress(BrokenPipeError, ConnectionResetError, OSError):
+                self.wfile.write(data)
 
     def _send_json(self, status: int, payload: dict) -> None:
         self._send(status, json.dumps(payload, ensure_ascii=False), "application/json; charset=utf-8")
@@ -206,7 +208,8 @@ class Handler(BaseHTTPRequestHandler):
             self._send_shell()
         elif (found := self.site.static_file(path)) is not None:
             body, ctype, cache = found
-            self._send(200, body, ctype, cache)
+            extra = {"Content-Security-Policy": CSP} if ctype.startswith(("text/html", "image/svg+xml")) else None
+            self._send(200, body, ctype, cache, extra)
         elif "." in path.rsplit("/", 1)[-1]:  # 像檔案的路徑不回 HTML
             self._send(404, "not found")
         else:
@@ -234,6 +237,8 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_response(HTTPStatus.NOT_MODIFIED)
                 self.send_header("ETag", etag)
                 self.send_header("Cache-Control", "no-store")
+                self.send_header("X-Content-Type-Options", "nosniff")
+                self.send_header("Referrer-Policy", "no-referrer")
                 self.end_headers()
                 return
             self._send(200, body, "application/json; charset=utf-8", headers={"ETag": etag})
@@ -300,12 +305,21 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header("Referrer-Policy", "no-referrer")
             self.send_header("Connection", "close")
             self.end_headers()
+            saw_final = False
             try:
                 for line in resp:
                     text = line.strip()
                     if not text:
                         continue
+                    with contextlib.suppress(ValueError):
+                        ev = json.loads(text)
+                        if isinstance(ev, dict) and ev.get("type") in ("done", "error"):
+                            saw_final = True
                     self.wfile.write(b"data: " + text + b"\n\n")
+                    self.wfile.flush()
+                if not saw_final:
+                    err = json.dumps({"type": "error", "kind": "failed", "message": "追問串流意外中斷"}, ensure_ascii=False).encode("utf-8")
+                    self.wfile.write(b"data: " + err + b"\n\n")
                     self.wfile.flush()
             except (BrokenPipeError, ConnectionResetError, OSError):
                 pass
@@ -328,8 +342,13 @@ class Handler(BaseHTTPRequestHandler):
             self._send_json(500, {"error": "server error"})
 
 
+class WebHTTPServer(ThreadingHTTPServer):
+    daemon_threads = True
+    request_queue_size = 64
+
+
 def make_server(site: Site, host: str, port: int, quiet: bool = False) -> ThreadingHTTPServer:
-    server = ThreadingHTTPServer((host, port), Handler)
+    server = WebHTTPServer((host, port), Handler)
     server.site = site  # type: ignore[attr-defined]
     server.quiet = quiet  # type: ignore[attr-defined]
     return server

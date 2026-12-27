@@ -39,20 +39,6 @@ wheels = [
 ]
 
 [[package]]
-name = "newsletter-llm"
-version = "0.1.0"
-source = { editable = "../../packages/llm" }
-dependencies = [
-    { name = "newsletter-shared" },
-]
-
-[package.metadata]
-requires-dist = [{ name = "newsletter-shared", editable = "../../packages/shared" }]
-
-[package.metadata.requires-dev]
-dev = [{ name = "pytest", specifier = ">=9.2.0" }]
-
-[[package]]
 name = "newsletter-shared"
 version = "0.1.0"
 source = { editable = "../../packages/shared" }
@@ -75,7 +61,6 @@ name = "newsletter-web-server"
 version = "0.1.0"
 source = { editable = "." }
 dependencies = [
-    { name = "newsletter-llm" },
     { name = "newsletter-shared" },
 ]
 
@@ -85,10 +70,7 @@ dev = [
 ]
 
 [package.metadata]
-requires-dist = [
-    { name = "newsletter-llm", editable = "../../packages/llm" },
-    { name = "newsletter-shared", editable = "../../packages/shared" },
-]
+requires-dist = [{ name = "newsletter-shared", editable = "../../packages/shared" }]
 
 [package.metadata.requires-dev]
 dev = [{ name = "pytest", specifier = ">=9.2.0" }]

@@ -7,6 +7,7 @@
 """
 from __future__ import annotations
 
+import http.client
 import json
 import os
 import re
@@ -92,7 +93,7 @@ class Ops:
             except ValueError:
                 body = {}
             return exc.code, body if isinstance(body, dict) else {}
-        except (OSError, ValueError) as exc:  # URLError、逾時、回應不是 JSON
+        except (OSError, ValueError, http.client.HTTPException) as exc:  # URLError、逾時、連線中斷、回應不是 JSON
             raise ConnectionError(str(exc)) from None
 
     def _worker(self) -> dict:
@@ -118,9 +119,12 @@ class Ops:
             path = (self.root / rel).resolve()
             if not path.is_relative_to(logs):
                 return []
-            offset = job.get("offset") if isinstance(job.get("offset"), int) else 0
+            raw_offset = job.get("offset")
+            offset = raw_offset if isinstance(raw_offset, int) and not isinstance(raw_offset, bool) and raw_offset >= 0 else 0
             with path.open("rb") as fh:
                 size = fh.seek(0, 2)
+                if offset > size:
+                    offset = 0  # log 被截斷或輪替時退回讀檔尾
                 fh.seek(max(offset, size - LOG_TAIL_BYTES))
                 text = fh.read().decode("utf-8", errors="replace")
         except OSError:

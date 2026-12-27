@@ -45,12 +45,16 @@ class Graph:
         self.flags = flags or (lambda: kg_flags.read(flags_path))  # uid → wrong／trusted
 
     def _open(self) -> psycopg.Connection:
-        con = kg_store.open_readonly()
+        try:
+            con = kg_store.open_readonly()
+        except psycopg.Error:
+            raise ApiError(HTTPStatus.SERVICE_UNAVAILABLE, "知識圖譜資料庫暫時無法連線") from None
         if con is None:
             raise NotFound("kg")
         return con
 
-    def _graph(self, con: psycopg.Connection, ids: list[int], flags: dict[str, str]) -> dict:
+    def _graph(self, con: psycopg.Connection, ids: list[int], flags: dict[str, str],
+               reports: dict[str, str] | None = None) -> dict:
         """事件（含實體、狀態、來源數、所在晨報）與它們之間的連結；舊到新。"""
         if not ids:
             return {"events": [], "links": [], "flags": {}}
@@ -59,11 +63,11 @@ class Graph:
                 "SELECT event, key, name, type FROM mentions WHERE event = ANY(%s) ORDER BY id", (ids,)):
             entities.setdefault(eid, []).append({"key": key, "name": name, "type": type_})
         status = kg_store.statuses(con, ids, flags)
-        reports = self.report_of()
+        reports = self.report_of() if reports is None else reports
         rows = con.execute(
             """SELECT e.id, e.uid, e.date, e.summary, e.quote, i.title, i.url, i.source
                FROM events e JOIN items i ON i.uid=e.uid WHERE e.id = ANY(%s) ORDER BY e.date, e.id""", (ids,)).fetchall()
-        counts = kg_store.sources_many(con, {r[0]: r[7] for r in rows})
+        counts = kg_store.sources_many(con, {r[0]: r[7] for r in rows}, flags)
         events = [{"id": eid, "uid": uid, "date": day, "summary": summary, "quote": quote,
                    "title": title, "url": url, "source": source, "status": status[eid],
                    "sources": counts[eid], "report": reports.get(uid), "entities": entities.get(eid, [])}
@@ -83,27 +87,32 @@ class Graph:
         hops = _int(depth, lambda n: n in DEPTHS, "depth")
         flags = self.flags()
         reports = self.report_of()
-        with self._open() as con:
-            items = [{"uid": uid, "date": day, "title": title, "url": url, "source": source, "report": reports.get(uid)}
-                     for uid, day, title, url, source in con.execute(
-                         "SELECT uid, date, title, url, source FROM items WHERE uid = ANY(%s)", (uids,))]
-            if not items:
-                raise NotFound(",".join(uids))
-            seeds = [r[0] for r in con.execute(
-                "SELECT id FROM events WHERE uid = ANY(%s) ORDER BY id", (uids,))][:MAX_EVENTS]
-            seen, frontier, truncated = set(seeds), list(seeds), False
-            for _ in range(hops):
-                if not frontier:
-                    break
-                near = sorted({n for (n,) in con.execute(
-                    "SELECT dst FROM links WHERE src = ANY(%s) UNION SELECT src FROM links WHERE dst = ANY(%s)",
-                    (frontier, frontier))} - seen, reverse=True)  # id 大的較新，截斷時留新的
-                room = MAX_EVENTS - len(seen)
-                if len(near) > room:
-                    truncated, near = True, near[:room]
-                seen.update(near)
-                frontier = near
-            graph = self._graph(con, sorted(seen), flags)
+        try:
+            with self._open() as con:
+                items = [{"uid": uid, "date": day, "title": title, "url": url, "source": source, "report": reports.get(uid)}
+                         for uid, day, title, url, source in con.execute(
+                             "SELECT uid, date, title, url, source FROM items WHERE uid = ANY(%s)", (uids,))]
+                if not items:
+                    raise NotFound(",".join(uids))
+                raw_seeds = [r[0] for r in con.execute(
+                    "SELECT id FROM events WHERE uid = ANY(%s) ORDER BY id LIMIT %s", (uids, MAX_EVENTS + 1))]
+                truncated = len(raw_seeds) > MAX_EVENTS
+                seeds = raw_seeds[:MAX_EVENTS]
+                seen, frontier = set(seeds), list(seeds)
+                for _ in range(hops):
+                    if not frontier:
+                        break
+                    near = sorted({n for (n,) in con.execute(
+                        "SELECT dst FROM links WHERE src = ANY(%s) UNION SELECT src FROM links WHERE dst = ANY(%s)",
+                        (frontier, frontier))} - seen, reverse=True)  # id 大的較新，截斷時留新的
+                    room = MAX_EVENTS - len(seen)
+                    if len(near) > room:
+                        truncated, near = True, near[:room]
+                    seen.update(near)
+                    frontier = near
+                graph = self._graph(con, sorted(seen), flags, reports)
+        except psycopg.Error:
+            raise ApiError(HTTPStatus.SERVICE_UNAVAILABLE, "知識圖譜資料庫暫時無法連線") from None
         return {"uids": uids, "items": items, "depth": hops, "seeds": seeds, **graph, "truncated": truncated}
 
     def entity(self, key: str, days: str) -> dict:
@@ -113,21 +122,24 @@ class Graph:
         span = _int(days, lambda n: 1 <= n <= MAX_DAYS, "days")
         since = (date.fromisoformat(self.today()) - timedelta(days=span)).isoformat()
         flags = self.flags()
-        with self._open() as con:
-            named = con.execute("""SELECT name, type, COUNT(*) AS n FROM mentions WHERE key=%s
-                                   GROUP BY name, type ORDER BY n DESC, name LIMIT 1""", (key,)).fetchone()
-            if named is None:
-                raise NotFound(key)
-            ids = [r[0] for r in con.execute(
-                """SELECT DISTINCT e.id, e.date FROM events e JOIN mentions m ON m.event=e.id
-                   WHERE m.key=%s AND e.date>=%s ORDER BY e.date DESC, e.id DESC LIMIT %s""", (key, since, MAX_EVENTS + 1))]
-            truncated, ids = len(ids) > MAX_EVENTS, ids[:MAX_EVENTS]
-            total = con.execute("SELECT COUNT(DISTINCT event) FROM mentions WHERE key=%s", (key,)).fetchone()[0]
-            related = [{"key": k, "name": n, "type": t, "count": c} for k, n, t, c in con.execute(
-                """SELECT key, MIN(name), MIN(type), COUNT(DISTINCT event) AS c FROM mentions
-                   WHERE event = ANY(%s) AND key != %s GROUP BY key ORDER BY c DESC, key LIMIT %s""",
-                (ids, key, RELATED_LIMIT))] if ids else []
-            graph = self._graph(con, sorted(ids), flags)
+        try:
+            with self._open() as con:
+                named = con.execute("""SELECT name, type, COUNT(*) AS n FROM mentions WHERE key=%s
+                                       GROUP BY name, type ORDER BY n DESC, name LIMIT 1""", (key,)).fetchone()
+                if named is None:
+                    raise NotFound(key)
+                ids = [r[0] for r in con.execute(
+                    """SELECT DISTINCT e.id, e.date FROM events e JOIN mentions m ON m.event=e.id
+                       WHERE m.key=%s AND e.date>=%s ORDER BY e.date DESC, e.id DESC LIMIT %s""", (key, since, MAX_EVENTS + 1))]
+                truncated, ids = len(ids) > MAX_EVENTS, ids[:MAX_EVENTS]
+                total = con.execute("SELECT COUNT(DISTINCT event) FROM mentions WHERE key=%s", (key,)).fetchone()[0]
+                related = [{"key": k, "name": n, "type": t, "count": c} for k, n, t, c in con.execute(
+                    """SELECT key, MIN(name), MIN(type), COUNT(DISTINCT event) AS c FROM mentions
+                       WHERE event = ANY(%s) AND key != %s GROUP BY key ORDER BY c DESC, key LIMIT %s""",
+                    (ids, key, RELATED_LIMIT))] if ids else []
+                graph = self._graph(con, sorted(ids), flags)
+        except psycopg.Error:
+            raise ApiError(HTTPStatus.SERVICE_UNAVAILABLE, "知識圖譜資料庫暫時無法連線") from None
         return {"entity": {"key": key, "name": named[0], "type": named[1], "total": total},
                 "days": span, "since": since, "related": related, **graph, "truncated": truncated}
 
@@ -138,16 +150,22 @@ class Graph:
             raise ApiError(HTTPStatus.BAD_REQUEST, f"搜尋字串最多 {MAX_QUERY} 字")
         key = kg_store.norm(q)
         since = None if q else (date.fromisoformat(self.today()) - timedelta(days=TOP_DAYS)).isoformat()
-        con = kg_store.open_readonly()
+        try:
+            con = kg_store.open_readonly()
+        except psycopg.Error:
+            return {"q": q, "available": False, "since": since, "entities": []}
         if con is None:
             return {"q": q, "available": False, "since": since, "entities": []}
-        with con:
-            if q and not key:  # 只有標點：沒有能比的
-                return {"q": q, "available": True, "since": None, "entities": []}
-            where, args, limit = ("strpos(m.key, %s) > 0", [key], SEARCH_LIMIT) if q else ("e.date >= %s", [since], TOP_LIMIT)
-            rows = con.execute(
-                f"""SELECT m.key, MIN(m.name), MIN(m.type), COUNT(DISTINCT m.event) AS n, MAX(e.date) AS last
-                    FROM mentions m JOIN events e ON e.id=m.event WHERE {where}
-                    GROUP BY m.key ORDER BY n DESC, last DESC, m.key LIMIT %s""", [*args, limit]).fetchall()
+        try:
+            with con:
+                if q and not key:  # 只有標點：沒有能比的
+                    return {"q": q, "available": True, "since": None, "entities": []}
+                where, args, limit = ("strpos(m.key, %s) > 0", [key], SEARCH_LIMIT) if q else ("e.date >= %s", [since], TOP_LIMIT)
+                rows = con.execute(
+                    f"""SELECT m.key, MIN(m.name), MIN(m.type), COUNT(DISTINCT m.event) AS n, MAX(e.date) AS last
+                        FROM mentions m JOIN events e ON e.id=m.event WHERE {where}
+                        GROUP BY m.key ORDER BY n DESC, last DESC, m.key LIMIT %s""", [*args, limit]).fetchall()
+        except psycopg.Error:
+            return {"q": q, "available": False, "since": since, "entities": []}
         return {"q": q, "available": True, "since": since,
                 "entities": [{"key": k, "name": n, "type": t, "count": c, "last": last} for k, n, t, c, last in rows]}
