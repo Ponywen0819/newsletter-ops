@@ -152,3 +152,17 @@ def test_tool_event(root):
     got = ask.tool_event("Read", {"file_path": str(root / "data" / "curated" / f"{DATE}.json")}, root)
     assert got == {"type": "status", "text": f"查閱：data/curated/{DATE}.json"}
     assert ask.tool_event("Other", {}, root) is None
+
+
+def test_read_file_sandbox_and_no_hermes_file_toolset(root):
+    """ask 的 Read 走沙盒自訂工具，絕不開啟 Hermes file toolset（不暴露 write_file／patch），且擋 .env／state/。"""
+    from newsletter_llm import hermes_backend as hb
+
+    toolsets, unresolved = hb._toolsets_for(ask.TOOLS, frozenset({"web_fetch", "read_file"}), ask.SYSTEM_PROMPT)
+    assert "file" not in toolsets and unresolved == []
+    (root / ".env").write_text("API_KEY=secret", encoding="utf-8")
+    rf = ask._read_file_tool(root)["handler"]
+    assert "# 晨報" in rf({"file_path": f"reports/{DATE}.md"})
+    assert "只允許讀取" in rf({"file_path": ".env"})
+    assert "只允許讀取" in rf({"file_path": "config/config.json"})
+    assert "只允許讀取" in rf({"file_path": "../.env"})

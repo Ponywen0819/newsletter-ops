@@ -87,7 +87,7 @@ class Usage:
             "session": r.session_id,
             "seconds": round(wall, 1),
             "tool_seconds": tool_seconds,
-            "non_tool_seconds": round(wall - tool_seconds, 1),
+            "non_tool_seconds": round(max(0.0, wall - tool_seconds), 1),
             "api_turns": r.num_turns,
             "models": self.models,
             "tokens": {"input": u.get("input_tokens", 0),
@@ -113,10 +113,10 @@ def run(prompt: str, *, tools: list[str], max_turns: int, token: str, tag: str, 
 
 def auth_check() -> int:
     """--auth-check：探測本地端點（可達＋金鑰正確），stdout 一行 JSON。
-    exit code：0 通過／5 授權失敗／6 額度用完／1 其他失敗。"""
+    exit code：0 通過／2 環境或設定缺失／5 授權失敗／6 額度用完／1 其他失敗。"""
     result = hermes_backend.probe()
     print(json.dumps({**result, "source": "hermes-config"}, ensure_ascii=False))
-    return 0 if result["ok"] else {"auth": EXIT_AUTH, "quota": EXIT_QUOTA}.get(result["kind"], 1)
+    return 0 if result["ok"] else {"env": 2, "auth": EXIT_AUTH, "quota": EXIT_QUOTA}.get(result["kind"], 1)
 
 
 def failure(usage: Usage, sdk_error: str | None) -> tuple[int, str, str] | None:
@@ -151,7 +151,24 @@ def parse_json_object(text: str) -> dict:
     start, end = text.find("{"), text.rfind("}")
     if start < 0 or end < start:
         raise ValueError("回覆裡沒有 JSON 物件")
-    data = json.loads(text[start:end + 1])
+    try:
+        data = json.loads(text[start:end + 1])
+    except json.JSONDecodeError as first_err:
+        decoder = json.JSONDecoder()
+        data = None
+        idx = start
+        while idx >= 0:
+            try:
+                cand, _ = decoder.raw_decode(text, idx)
+            except json.JSONDecodeError:
+                idx = text.find("{", idx + 1)
+                continue
+            if isinstance(cand, dict):
+                data = cand
+                break
+            idx = text.find("{", idx + 1)
+        if data is None:
+            raise first_err from None
     if not isinstance(data, dict):
         raise ValueError("回覆不是 JSON 物件")
     return data
