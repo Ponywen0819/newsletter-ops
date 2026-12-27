@@ -17,6 +17,20 @@ const HEALTH_LABEL: Record<SourceHealthRow['status'], string> = {
   healthy: '正常',
 }
 
+/** 有用／沒用的比例條＋百分比 */
+function Ratio({ value }: { value: number | null }) {
+  if (value == null) return <>—</>
+  const pct = Math.round(value * 100)
+  return (
+    <span className="stats-ratio">
+      <span className="stats-bar" aria-hidden="true">
+        <span style={{ width: `${pct}%` }} />
+      </span>
+      <span className="stats-pct">{pct}%</span>
+    </span>
+  )
+}
+
 function Table({ label, rows }: { label: string; rows: StatRow[] }) {
   if (!rows.length) return null
   return (
@@ -37,7 +51,9 @@ function Table({ label, rows }: { label: string; rows: StatRow[] }) {
               <th scope="row">{r.name}</th>
               <td>{r.pos}</td>
               <td>{r.neg}</td>
-              <td>{r.pos + r.neg > 0 ? Math.round((100 * r.pos) / (r.pos + r.neg)) : 0}%</td>
+              <td>
+                <Ratio value={r.pos + r.neg > 0 ? r.pos / (r.pos + r.neg) : 0} />
+              </td>
             </tr>
           ))}
         </tbody>
@@ -85,12 +101,14 @@ function SourceHealthSection({ rows }: { rows?: SourceHealthRow[] }) {
           {rows.slice(0, TOP).map((r) => (
             <tr key={r.name}>
               <th scope="row">{r.name}</th>
-              <td>{HEALTH_LABEL[r.status]}</td>
+              <td className={`stats-${r.status}`}>{HEALTH_LABEL[r.status]}</td>
               <td>
                 {r.fetched} / {r.curated}（{Math.round(r.curated_rate * 100)}%）
               </td>
               <td>{r.errors}</td>
-              <td>{r.approval_rate == null ? '—' : `${Math.round(r.approval_rate * 100)}%`}</td>
+              <td>
+                <Ratio value={r.approval_rate} />
+              </td>
             </tr>
           ))}
         </tbody>
@@ -117,9 +135,11 @@ export function StatsPage() {
       )}
       <DriftSection drift={data.drift} />
       <SourceHealthSection rows={data.source_health} />
-      {GROUPS.map(([key, label]) => (
-        <Table key={key} label={label} rows={data.groups[key]} />
-      ))}
+      <div className="stats-grid">
+        {GROUPS.map(([key, label]) => (
+          <Table key={key} label={label} rows={data.groups[key]} />
+        ))}
+      </div>
     </>
   )
 }

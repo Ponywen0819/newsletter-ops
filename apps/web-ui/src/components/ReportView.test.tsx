@@ -51,7 +51,7 @@ describe('ReportView', () => {
     const nested = within(first).getByText('細節').closest('li')!
     expect(first.querySelector(':scope > ul')).not.toBeNull()
     expect(nested.querySelector('.fb')).toBeNull() // 子項目沒有按鈕
-    const background = screen.getByText('背景：B').closest('li')!
+    const background = screen.getByText('背景：').closest('li')!
     expect(background.querySelector(':scope > .fb')).not.toBeNull()
     // 兩則新聞各一組、第二則後面的獨立 mark 一組：一共三組（「其餘收錄」那張清單沒有，見下一則測試）
     expect(document.querySelectorAll('.fb')).toHaveLength(3)

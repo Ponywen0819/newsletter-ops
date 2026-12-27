@@ -19,14 +19,40 @@
   color: var(--text);
 }
 .callout {
+  margin: 0 0 28px;
+  font: 500 20px/1.7 var(--serif);
+  color: var(--heading);
+}
+.callout > strong:first-child {
+  display: block;
+  margin-bottom: 4px;
+  font: 600 var(--fs-small) / 1.6 var(--font);
+  color: var(--muted);
+}
+/* 一則一則之間靠留白與細線分開；標題是宋體、不上色 */
+.report .unit {
+  margin-bottom: 32px;
+}
+.report .unit + .unit {
+  padding-top: 28px;
+  border-top: 1px solid var(--rule);
+}
+.report .unit > p:first-child:has(> strong:only-child) {
   margin: 0 0 8px;
-  /* 手機寬度寶貴：callout 左邊框＋左右 padding 已吃掉 30px 以上，padding 收緊一點給文字 */
-  padding: 12px 14px;
-  background: var(--callout-bg);
-  border-left: 4px solid var(--callout-bar);
-  border-radius: 6px;
-  font-size: var(--fs-body);
-  line-height: var(--lh-body);
+  font: 700 21px/1.5 var(--serif);
+}
+.report .unit > p:first-child > strong:only-child > a {
+  color: var(--heading);
+  text-decoration: none;
+}
+.report .unit > p:first-child > strong:only-child > a:hover {
+  color: var(--link);
+}
+.report li::marker {
+  color: var(--control-border);
+}
+.lead {
+  color: var(--heading);
 }
 /* 分類標題（科技與 AI…）與「資料來源」：手機上下收緊，一屏能多看到一點內容 */
 .report h2 {
@@ -63,6 +89,13 @@
   overflow-wrap: anywhere;
 }
 /* 內文（頭條、條列、段落、資料來源）裡的連結加淡底線；目錄、按鈕樣式的連結不加 */
+/* 出處很密：平常跟著內文的灰，滑過才上色 */
+.report .ui-reader-body :is(li, .callout) a:not(.fb-btn, .ui-mobile-toc a) {
+  color: var(--muted);
+}
+.report .ui-reader-body :is(li, .callout) a:not(.fb-btn, .ui-mobile-toc a):hover {
+  color: var(--link);
+}
 .report .ui-reader-body a:not(.fb-btn, .ui-mobile-toc a) {
   text-decoration: underline;
   text-decoration-color: color-mix(in srgb, currentColor 45%, transparent);
@@ -76,10 +109,14 @@
     margin: 4px 0 20px;
   }
   .callout {
-    padding: 14px 16px;
+    font-size: 25px;
+    line-height: 1.6;
+  }
+  .report .unit > p:first-child:has(> strong:only-child) {
+    font-size: 24px;
   }
   .report h2 {
-    margin: 28px 0 12px;
+    margin: 48px 0 20px;
   }
   .report ul,
   .report ol {
@@ -92,8 +129,8 @@
   display: flex;
   flex-wrap: wrap; /* 錯誤訊息獨佔下一行，兩顆按鈕永遠同排 */
   align-items: center;
-  gap: 8px;
-  margin: 8px 0 2px;
+  gap: 2px;
+  margin: 8px 0 2px -10px; /* 按鈕沒有外框，字對齊內文左緣 */
 }
 /* 同一排有 <button> 也有 <a>（脈絡）：字級、行高寫死，兩種元素才會一樣高（<a> 會繼承列表的 1.8 行高） */
 .fb-btn {
@@ -103,17 +140,18 @@
   gap: 4px;
   box-sizing: border-box;
   min-height: 34px;
-  padding: 6px 12px;
-  border: 1px solid var(--control-border);
-  border-radius: 999px;
-  background: var(--card);
+  padding: 6px 10px;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: transparent;
   color: var(--muted);
   font-size: 12px;
   line-height: 1.2;
   cursor: pointer;
 }
 .fb-btn:hover {
-  color: var(--text);
+  color: var(--heading);
+  background: var(--rule);
 }
 .fb-btn:disabled {
   cursor: wait;
@@ -139,7 +177,7 @@
 /* 手指點的裝置：觸控目標至少 44px，間距拉開避免誤觸 */
 @media (pointer: coarse) {
   .fb {
-    gap: 12px;
+    gap: 4px;
   }
   .fb-btn {
     min-width: 44px;

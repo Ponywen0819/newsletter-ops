@@ -1,4 +1,4 @@
-/* /reports 歷史列表：整列可點的列表（.ui-rows）與命中字的標示在 ui-kit；這裡只有左欄的搜尋框與統計連結 */
+/* /reports 歷史列表：整列可點的列表（.ui-rows）與命中字的標示在 ui-kit；這裡只有左欄的搜尋框與日期欄 */
 /* 左欄的搜尋框與結果數 */
 .report-search {
   margin: 12px 0 0;
@@ -26,10 +26,29 @@
   color: var(--muted);
   font-size: var(--fs-list);
 }
-.report-stats-link {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 4px 16px;
-  margin: 8px 0 0;
-  font-size: var(--fs-list);
+/* 依月份分組的列表：年月已經在小標，這裡只把「日」放大，旁邊是星期 */
+.by-day .ym {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
+.by-day .ui-rows-key {
+  position: relative;
+}
+.by-day .ui-rows-key::after {
+  content: attr(data-weekday);
+  margin-left: 8px;
+  font-size: var(--fs-small);
+}
+.by-day .day {
+  font: 500 26px/1.2 var(--serif);
+  color: var(--heading);
+}
+@media (min-width: 768px) {
+  .ui-rows > .by-day > a {
+    grid-template-columns: 6em minmax(0, 1fr);
+    padding: 14px 0;
+  }
 }

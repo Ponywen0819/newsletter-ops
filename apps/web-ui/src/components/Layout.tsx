@@ -1,9 +1,10 @@
-import { AppShell, Banner } from '@ponywen0819/ui-kit'
+import { AppShell, Banner, ThemeSelect } from '@ponywen0819/ui-kit'
 import { useSyncExternalStore } from 'react'
 import { NavLink, Outlet, useLocation } from 'react-router-dom'
 import type { Status } from '../connectivity'
 import { useConnectivity } from '../hooks'
 import { getSyncVersion, lastSync, subscribeSync, type SyncRecord } from '../sync'
+import { PAGE } from '../themeColors'
 import { clearNotice, getNotice, subscribeQueue } from '../feedbackQueue'
 
 const BANNER: Record<Exclude<Status, 'ok'>, string> = {
@@ -32,6 +33,7 @@ export function Layout({ variant }: { variant: 'reader' | 'single' }) {
   return (
     <AppShell
       brand="晨報"
+      end={<ThemeSelect barColors={PAGE} />}
       nav={
         <>
           <NavLink to="/" end>
