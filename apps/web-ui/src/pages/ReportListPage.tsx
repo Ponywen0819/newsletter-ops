@@ -7,11 +7,15 @@ import { groupByMonth } from '../reportMonths'
 import type { ReportSummary } from '../types'
 
 /** 一列＝一個連結（日期＋頭條或命中的那一行）：點哪裡都進那份晨報，螢幕閱讀器唸得出是哪一則。 */
-function Row({ date, children }: { date: string; children: ReactNode }) {
+function Row({ date, children, byDay }: { date: string; children: ReactNode; byDay?: boolean }) {
+  const weekday = new Date(`${date}T00:00:00`).toLocaleDateString('zh-TW', { weekday: 'short' })
   return (
-    <li>
+    <li className={byDay ? 'by-day' : undefined}>
       <Link to={`/reports/${date}`}>
-        <span className="ui-rows-key">{date}</span> <span className="ui-rows-text">{children}</span>
+        <span className="ui-rows-key" data-weekday={weekday}>
+          <span className="ym">{date.slice(0, 8)}</span>
+          <span className="day">{date.slice(8)}</span>
+        </span> <span className="ui-rows-text">{children}</span>
       </Link>
     </li>
   )
@@ -22,7 +26,7 @@ function Rows({ items }: { items: ReportSummary[] }) {
     <ul className="ui-rows">
       {items.length === 0 && <li>目前還沒有任何晨報。</li>}
       {items.map(({ date, headline }) => (
-        <Row key={date} date={date}>
+        <Row key={date} date={date} byDay>
           {headline}
         </Row>
       ))}
@@ -70,10 +74,6 @@ function Side({ q, children }: { q: string; children?: ReactNode }) {
     <>
       <h1>歷史晨報</h1>
       <SearchBox q={q} />
-      <p className="report-stats-link">
-        <Link to="/stats">回饋統計 →</Link>
-        <Link to="/kg">知識圖譜 →</Link>
-      </p>
       {children}
     </>
   )

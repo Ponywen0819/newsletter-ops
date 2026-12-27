@@ -15,7 +15,7 @@ npm test             # Vitest + Testing Library：元件與路由
 npm run typecheck
 ```
 
-- 路由：`/` 當日、`/reports` 歷史（`?q=` 是全文搜尋，左欄有搜尋框；搜尋不進離線副本，離線時會失敗）、`/reports/<date>` 單日、`/stats` 回饋統計（從歷史晨報左欄連過去）、`/kg`、`/kg/item/<uid>[,<uid>…]`、`/kg/entity/<key>` 知識圖譜（見下面「知識圖譜」）、`/feedback/<uid>?v=…` email 連結的確認頁、`/ops`、`/ops/metrics`、`/ops/config` 維運（正式區只能從入口閘門的區網入口 8788 開，見 [web-server/README.md](../web-server/README.md)「安全邊界」）。後端對這幾條回 `index.html`，
+- 路由：`/` 當日、`/reports` 歷史（`?q=` 是全文搜尋，左欄有搜尋框；搜尋不進離線副本，離線時會失敗）、`/reports/<date>` 單日、`/stats` 回饋統計（從主選單連過去）、`/kg`、`/kg/item/<uid>[,<uid>…]`、`/kg/entity/<key>` 知識圖譜（見下面「知識圖譜」）、`/feedback/<uid>?v=…` email 連結的確認頁、`/ops`、`/ops/metrics`、`/ops/config` 維運（正式區只能從入口閘門的區網入口 8788 開，見 [web-server/README.md](../web-server/README.md)「安全邊界」）。後端對這幾條回 `index.html`，
   其他不認得的路徑回 404 的 `index.html`（前端畫「找不到頁面」）。新增前端路由時，`apps/web-server/src/newsletter_web_server/server.py` 的 `SPA_ROUTES` 要同步。API 清單見 [web-server/README.md](../web-server/README.md)。
 - 鍵盤：每頁第一個 Tab 是「跳到主要內容」（跳過頁首與筆電的目錄，只移焦點、不改網址）；焦點外框全站一致（ui-kit 的 `:focus-visible`）。晨報頁 `j`／`k` 跳到下一則／上一則（≥1100px，有左側目錄時）；`[`／`]` 換到前一份／下一份（內文最後也有連結）。輸入框裡、帶修飾鍵時不攔截。
 - LLM 端點健康（`src/authHealth.tsx`）：`AuthHealthProvider` 在載入時與每次回到前景問一次 `GET /api/auth-health`（worker 每天探測一次，不輪詢）；
@@ -45,7 +45,7 @@ npm run typecheck
   只有 Chromium 系、**已安裝**的 PWA 支援，觸發頻率由瀏覽器依使用情況決定、不保證；iOS Safari、Firefox 不支援。沒權限或不支援時靜默略過，行為和沒有這功能一樣。
   背景喚醒時離線、連不上或 Access 逾時（列表被轉址）都不寫入任何東西，也不通知。service worker 沒有 `localStorage`，所以同步紀錄同時寫進 `api` cache 的 `/__offline-sync`，頁面啟動時比 `localStorage` 新就搬過去。
 - **離線**：有網路時永遠先拿最新的（標記狀態、新產出的晨報不會被舊快取蓋住）。
-- **知識圖譜**（`src/pages/KgPages.tsx`、`src/components/KgView.tsx`、`src/kgLayout.ts`、`src/styles/kg.css`）：晨報每則的「脈絡」連到 `/kg/item/<uid>`（這則的前因後果），`/kg/entity/<key>` 是一個實體的時間軸，`/kg` 找實體（從歷史晨報左欄連過去）。圖是自己畫的 inline SVG，不用圖形函式庫：橫軸是日期（一天一欄，舊在左），線的顏色是關係（後續、同一件事、矛盾、撤回），節點的樣子是狀態（有爭議、失效）。圖只給滑鼠與觸控（`aria-hidden`），鍵盤與螢幕閱讀器用下面的事件列表，內容相同。點事件看詳情：原文引句、關係與證據、提到的實體、所在晨報；有進晨報的可以直接標「事實有誤」或「確認可信」（兩者互斥，再按一次取消），之後重新載入（狀態要伺服器重算）。整組在 `App.tsx` 裡 lazy 載入（另一個 chunk），晨報本身不必多帶；**只在線上能用**，不進離線副本，service worker 也不碰 `/api/kg/*`。
+- **知識圖譜**（`src/pages/KgPages.tsx`、`src/components/KgView.tsx`、`src/kgLayout.ts`、`src/styles/kg.css`）：晨報每則的「脈絡」連到 `/kg/item/<uid>`（這則的前因後果），`/kg/entity/<key>` 是一個實體的時間軸，`/kg` 找實體（從主選單連過去）。圖是自己畫的 inline SVG，不用圖形函式庫：橫軸是日期（一天一欄，舊在左），線的顏色是關係（後續、同一件事、矛盾、撤回），節點的樣子是狀態（有爭議、失效）。圖只給滑鼠與觸控（`aria-hidden`），鍵盤與螢幕閱讀器用下面的事件列表，內容相同。點事件看詳情：原文引句、關係與證據、提到的實體、所在晨報；有進晨報的可以直接標「事實有誤」或「確認可信」（兩者互斥，再按一次取消），之後重新載入（狀態要伺服器重算）。整組在 `App.tsx` 裡 lazy 載入（另一個 chunk），晨報本身不必多帶；**只在線上能用**，不進離線副本，service worker 也不碰 `/api/kg/*`。
 - **追問**（`src/components/AskBar.tsx`、`src/components/AskContext.tsx`、`src/components/BlockView.tsx`、`src/styles/ask.css`）：今日頁與單日頁由 `ReportPanel` 掛在畫面底部固定顯示（與閱讀區同寬置中，報告底部留白不被擋住，手機處理 `safe-area-inset-bottom`）。除了直接輸入（`Enter` 送出、`Shift+Enter` 換行，上限 1000 字），也可以點每則按鈕列的「追問」帶入整則純文字與 `uids`，或在報告內文選取文字後點浮出的「追問」按鈕帶入選取片段與最近的 `data-uids`。面板第一次展開時載入 `GET /api/asks?date=…` 歷史紀錄；送出後走 `POST /api/ask` 的 SSE 串流顯示狀態、草稿與最終 `blocks` 回答（與晨報共用 `BlockView`，連結開新分頁），進行中可按「停止」中止。**只在線上能用**，不走離線快取，離線時停用輸入並提示「離線時無法追問」。
 - **維運**（`src/pages/OpsPages.tsx`、`src/styles/ops.css`）：與晨報頁整合在同一個單一站點，主導覽列固定顯示「維運」，另一個 lazy chunk。
   `/ops` 是 worker 狀態、排程開關與時間設定（分別暫停或修改每日晨報與白天累積時間，並可恢復環境變數預設）、上次每日流程、手動執行（預設從上次失敗的那步開始）、試抓來源、重建知識圖譜與最近一次的輸出；有東西在跑時每 3 秒更新，否則 15 秒（分頁在背景時不問，回到前景馬上問一次）。

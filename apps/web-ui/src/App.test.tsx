@@ -218,9 +218,9 @@ describe('路由', () => {
     expect(screen.queryByRole('navigation', { name: '前後的晨報' })).toBeNull()
   })
 
-  it('/stats：從歷史晨報的左欄連過去', async () => {
+  it('/stats：從主選單連過去', async () => {
     open('/reports', { 'GET /api/reports': () => ({ json: { reports: [] } }) })
-    expect(within(document.querySelector('.ui-reader-side') as HTMLElement).getByRole('link', { name: '回饋統計 →' })).toHaveAttribute('href', '/stats')
+    expect(screen.getByRole('link', { name: '回饋統計' })).toHaveAttribute('href', '/stats')
   })
 
   it('/stats：三組表格（則數多的在前、比例）；沒有回饋時說明', async () => {

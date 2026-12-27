@@ -354,3 +354,33 @@
     min-height: 44px;
   }
 }
+
+/* 桌機：說明文字不拉滿整頁寬；實體清單兩欄，名稱在左、次數在右 */
+.kg-lead {
+  max-width: 44em;
+}
+.kg-canvas {
+  background: var(--card);
+}
+.kg-entity-list li {
+  justify-content: space-between;
+}
+.kg-entity-list a {
+  color: var(--heading);
+}
+.kg-entity-list a:hover {
+  color: var(--link);
+}
+.kg-toolbar .fb-btn {
+  border-color: var(--border);
+}
+@media (min-width: 768px) {
+  .kg-search {
+    max-width: 480px;
+  }
+  .kg-entity-list {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    column-gap: 48px;
+  }
+}
