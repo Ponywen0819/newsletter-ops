@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import { NavLink, useSearchParams } from 'react-router-dom'
 import { api } from '../api'
 import { EXTERNAL } from '../components/Inline'
-import { Loading } from '@ponywen0819/ui-kit'
+import { Loading, Tabs } from '@ponywen0819/ui-kit'
 import { useDocumentTitle, useFetch } from '../hooks'
 import type { MetricsRun, OpsJob, OpsKind, OpsStatus, RunStep, SourceFile } from '../types'
 
@@ -58,13 +58,13 @@ function exitText(code: number | null | undefined, step?: string | null): string
 
 function OpsNav() {
   return (
-    <nav className="ops-nav" aria-label="維運">
+    <Tabs label="維運">
       <NavLink to="/ops" end>
         執行
       </NavLink>
       <NavLink to="/ops/metrics">執行紀錄</NavLink>
       <NavLink to="/ops/config">設定</NavLink>
-    </nav>
+    </Tabs>
   )
 }
 
@@ -135,7 +135,7 @@ function WorkerView({ status }: { status: OpsStatus }) {
   const { worker } = status
   const current = worker.current
   return (
-    <dl className="ops-dl">
+    <dl className="ui-dl ui-dl-strip">
       <dt>worker</dt>
       <dd className={worker.online ? 'ops-ok' : 'ops-bad'}>
         {worker.online ? '運作中' : '連不上'}
@@ -168,7 +168,7 @@ function LastRun({ status }: { status: OpsStatus }) {
   if (!last) return <p className="ops-note">還沒有執行紀錄。</p>
   const failed = !!last.exit_code
   return (
-    <dl className="ops-dl">
+    <dl className="ui-dl ui-dl-strip">
       <dt>日期</dt>
       <dd>
         {last.date}（{TRIGGER_LABEL[last.trigger] ?? last.trigger}）
@@ -196,7 +196,7 @@ function JobView({ status }: { status: OpsStatus }) {
   const state = jobState(job)
   return (
     <>
-      <dl className="ops-dl">
+      <dl className="ui-dl ui-dl-strip">
         <dt>工作</dt>
         <dd>
           {KIND_LABEL[job.kind] ?? job.kind}
@@ -564,8 +564,8 @@ function resultText(run: MetricsRun): { text: string; tone?: 'ok' | 'bad' } {
 
 function MetricsTable({ runs, showLabel }: { runs: MetricsRun[]; showLabel: boolean }) {
   return (
-    <div className="ops-table-wrap">
-      <table className="ops-table">
+    <div className="ui-table-wrap">
+      <table className="ui-table ops-runs">
         <thead>
           <tr>
             <th scope="col">日期</th>
@@ -707,8 +707,8 @@ function SourceTable({ source }: { source: SourceFile }) {
           {defaults.map(([k, v]) => `${k} = ${JSON.stringify(v)}`).join('、')}
         </p>
       )}
-      <div className="ops-table-wrap">
-        <table className="ops-table ops-feeds">
+      <div className="ui-table-wrap">
+        <table className="ui-table ops-feeds">
           <thead>
             <tr>
               <th scope="col">名稱</th>

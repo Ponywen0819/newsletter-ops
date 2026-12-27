@@ -1,5 +1,5 @@
 import { api } from '../api'
-import { Loading, Notice } from '@ponywen0819/ui-kit'
+import { Loading, Meter, Notice } from '@ponywen0819/ui-kit'
 import { useDocumentTitle, useFetch, useRecovered } from '../hooks'
 import type { FeedbackStats, InterestDrift, SourceHealthRow, StatRow } from '../types'
 
@@ -17,26 +17,12 @@ const HEALTH_LABEL: Record<SourceHealthRow['status'], string> = {
   healthy: '正常',
 }
 
-/** 有用／沒用的比例條＋百分比 */
-function Ratio({ value }: { value: number | null }) {
-  if (value == null) return <>—</>
-  const pct = Math.round(value * 100)
-  return (
-    <span className="stats-ratio">
-      <span className="stats-bar" aria-hidden="true">
-        <span style={{ width: `${pct}%` }} />
-      </span>
-      <span className="stats-pct">{pct}%</span>
-    </span>
-  )
-}
-
 function Table({ label, rows }: { label: string; rows: StatRow[] }) {
   if (!rows.length) return null
   return (
     <section className="stats-group">
       <h2>{label}</h2>
-      <table className="stats-table" aria-label={label}>
+      <table className="ui-table" aria-label={label}>
         <thead>
           <tr>
             <th scope="col">{label}</th>
@@ -52,7 +38,7 @@ function Table({ label, rows }: { label: string; rows: StatRow[] }) {
               <td>{r.pos}</td>
               <td>{r.neg}</td>
               <td>
-                <Ratio value={r.pos + r.neg > 0 ? r.pos / (r.pos + r.neg) : 0} />
+                <Meter value={r.pos + r.neg > 0 ? r.pos / (r.pos + r.neg) : 0} />
               </td>
             </tr>
           ))}
@@ -87,7 +73,7 @@ function SourceHealthSection({ rows }: { rows?: SourceHealthRow[] }) {
   return (
     <section className="stats-group">
       <h2>來源健康度與信噪比（近 30 天）</h2>
-      <table className="stats-table" aria-label="來源健康度與信噪比">
+      <table className="ui-table" aria-label="來源健康度與信噪比">
         <thead>
           <tr>
             <th scope="col">來源</th>
@@ -107,7 +93,7 @@ function SourceHealthSection({ rows }: { rows?: SourceHealthRow[] }) {
               </td>
               <td>{r.errors}</td>
               <td>
-                <Ratio value={r.approval_rate} />
+                <Meter value={r.approval_rate} />
               </td>
             </tr>
           ))}
