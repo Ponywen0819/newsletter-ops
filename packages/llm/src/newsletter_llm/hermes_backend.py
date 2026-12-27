@@ -23,17 +23,22 @@ from __future__ import annotations
 
 import contextlib
 import functools
+import json
 import os
 import re
 import sys
 import threading
 import time
+import urllib.error
+import urllib.request
 from dataclasses import dataclass
 
 from newsletter_shared import ROOT
 
 DEFAULT_BASE_URL = "http://127.0.0.1:8080/v1"
 DEFAULT_MODEL = "Qwen4-35B-A3B"
+DEFAULT_CHAT_TIMEOUT = 180.0
+_DIRECT_CHAT_JSON_TAGS = frozenset({"cluster", "kg"})
 
 _REGISTRY_LOCK = threading.Lock()
 _STDOUT_STATE = threading.local()
@@ -392,17 +397,134 @@ def _unregister_custom_tools(registry, names: list[str]) -> None:
                 tools_map.pop(name, None)
 
 
+def _chat_timeout() -> float:
+    raw = os.environ.get("NEWSLETTER_LLM_CHAT_TIMEOUT", "").strip()
+    if raw:
+        with contextlib.suppress(ValueError):
+            val = float(raw)
+            if val > 0:
+                return val
+    return DEFAULT_CHAT_TIMEOUT
+
+
+def _direct_chat_enabled() -> bool:
+    return os.environ.get("NEWSLETTER_LLM_DIRECT_CHAT", "1").strip().lower() not in ("0", "false", "off", "no")
+
+
+def _post_chat(url: str, api_key: str, payload: dict, timeout: float) -> dict:
+    body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+    req = urllib.request.Request(
+        url,
+        data=body,
+        method="POST",
+        headers={
+            "Content-Type": "application/json",
+            "Accept": "application/json",
+            "Authorization": f"Bearer {api_key}",
+        },
+    )
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        return json.loads(resp.read().decode("utf-8", errors="replace"))
+
+
+def _chat_usage_dict(raw_usage: dict) -> dict:
+    prompt_details = raw_usage.get("prompt_tokens_details") or {}
+    cached = prompt_details.get("cached_tokens", 0) or 0
+    return {
+        "input_tokens": raw_usage.get("prompt_tokens", 0) or 0,
+        "cache_creation_input_tokens": 0,
+        "cache_read_input_tokens": cached,
+        "output_tokens": raw_usage.get("completion_tokens", 0) or 0,
+    }
+
+
+def _chat_http_error(exc: urllib.error.HTTPError, usage) -> str:
+    code = exc.code
+    try:
+        detail = exc.read().decode("utf-8", errors="replace")[:300]
+    except Exception:
+        detail = str(exc)
+    msg = f"HTTP {code}: {detail}"
+    usage.result = HermesResult(
+        is_error=True, subtype="error", errors=[msg], result=None,
+        session_id=None, num_turns=0, usage={}, total_cost_usd=None,
+        api_error_status=code,
+    )
+    if code == 401:
+        usage.error, usage.error_text = "authentication_failed", msg
+    elif code == 429:
+        usage.error, usage.error_text = "rate_limit", msg
+    else:
+        kind = classify_failure(msg)
+        if kind != "other":
+            usage.error = {"auth": "authentication_failed", "quota": "rate_limit"}[kind]
+            usage.error_text = msg
+    return msg
+
+
+def run_chat(prompt: str, *, model: str | None = None, system_prompt: str | None = None,
+             json_mode: bool = False, timeout: float | None = None):
+    """直連 OpenAI 相容 /chat/completions 的輕量單輪路徑：略過 Hermes 約 13.8K token 的系統提示與工具表，
+    給 cluster／kg 等純結構化 JSON 抽取用。回傳 (usage, error, wall)，runner_label 記為 'chat'。"""
+    from newsletter_llm.runner import Usage
+
+    t0 = time.monotonic()
+    usage = Usage()
+    usage.runner_label = "chat"
+    cfg = config()
+    if err := config_error(cfg):
+        return usage, f"RuntimeError: {err}", time.monotonic() - t0
+    resolved_model = _resolve_model(model, cfg)
+    url = f"{cfg['base_url'].rstrip('/')}/chat/completions"
+    messages = []
+    if system_prompt:
+        messages.append({"role": "system", "content": system_prompt})
+    messages.append({"role": "user", "content": prompt})
+    payload: dict = {"model": resolved_model, "messages": messages, "temperature": 0}
+    if json_mode:
+        payload["response_format"] = {"type": "json_object"}
+    wait = timeout if timeout is not None else _chat_timeout()
+    try:
+        try:
+            data = _post_chat(url, cfg["api_key"], payload, wait)
+        except urllib.error.HTTPError as exc:
+            if json_mode and exc.code in (400, 422):
+                payload.pop("response_format", None)
+                data = _post_chat(url, cfg["api_key"], payload, wait)
+            else:
+                raise
+        choices = data.get("choices") or []
+        content = ((choices[0].get("message") or {}).get("content") if choices else None) or ""
+        usage.models = {resolved_model: 1}
+        usage.result = HermesResult(
+            is_error=False, subtype="success", errors=[], result=content,
+            session_id=data.get("id"), num_turns=1,
+            usage=_chat_usage_dict(data.get("usage") or {}), total_cost_usd=None,
+        )
+        return usage, None, time.monotonic() - t0
+    except urllib.error.HTTPError as exc:
+        return usage, _chat_http_error(exc, usage), time.monotonic() - t0
+    except Exception as exc:
+        error = f"{type(exc).__name__}: {exc}"
+        kind = classify_failure(error)
+        if kind != "other":
+            usage.error = {"auth": "authentication_failed", "quota": "rate_limit"}[kind]
+            usage.error_text = error[:300]
+        return usage, error, time.monotonic() - t0
+
+
 def run(prompt: str, *, tools: list, max_turns: int, token, tag: str,  # noqa: PLR0913
         on_message=None, system_prompt: str | None = None, custom_tools: list | None = None,
         **options):
     """與 runner.run 同契約回 (usage, error, wall)。token 被忽略（本地端沒有
     OAuth token 概念）；options 只認 model（claude 名會映射到本地模型）。
-    system_prompt：暫時性系統提示（如 writer 的 news-digest 規則）經
-    ephemeral_system_prompt 注入。custom_tools：[{"name","description",
-    "parameters","handler"}]，註冊進 newsletter toolset 供模型呼叫。
-
-    注意：in-process 跑，死 endpoint 的「等待網路」模式無法由本模組中斷，
-    靠外層（worker 每步時限）強制 kill。"""
+    不需工具的單輪請求（如 ask_json 的 cluster／kg）預設直連 /chat/completions（runner='chat'）
+    避開 Hermes 系統提示開銷；需要工具、串流回呼或 probe 時走 Hermes AIAgent。"""
+    if (not tools and not custom_tools and on_message is None and tag != "probe"
+            and _direct_chat_enabled() and options.get("direct_chat", True)):
+        json_mode = bool(options.get("json_mode", tag in _DIRECT_CHAT_JSON_TAGS))
+        return run_chat(prompt, model=options.get("model"), system_prompt=system_prompt,
+                        json_mode=json_mode)
     t0 = time.monotonic()
     usage = None
     error = None
