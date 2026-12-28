@@ -82,9 +82,9 @@ describe('知識圖譜', () => {
     expect(links.every((a) => a.getAttribute('href')!.startsWith('/kg/item/'))).toBe(true)
   })
 
-  it('歷史晨報的左欄連到 /kg', async () => {
+  it('主選單連到 /kg', async () => {
     open('/reports', { 'GET /api/reports': () => ({ json: { reports: [] } }) })
-    expect(await screen.findByRole('link', { name: '知識圖譜 →' })).toHaveAttribute('href', '/kg')
+    expect(await screen.findByRole('link', { name: '知識圖譜' })).toHaveAttribute('href', '/kg')
   })
 
   it('/kg/item：預設選中這則自己的事件；詳情有引句、關係、實體與晨報連結', async () => {

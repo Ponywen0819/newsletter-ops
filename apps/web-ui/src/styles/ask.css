@@ -22,9 +22,36 @@
 
 @media (min-width: 768px) {
   .ask-bar {
+    bottom: 16px;
+    max-width: 720px;
     border: 1px solid var(--border);
-    border-bottom: 0;
-    border-radius: var(--card-radius) var(--card-radius) 0 0;
+    border-radius: 14px;
+  }
+  /* 浮起來的下緣補底色，內文不會從縫裡露出來 */
+  .ask-bar::after {
+    content: '';
+    position: absolute;
+    top: calc(100% + 1px);
+    right: 0;
+    left: 0;
+    height: 16px;
+    background: var(--page);
+  }
+  .ask-bar .ask-bar-inner {
+    padding: 8px;
+  }
+  .ask-bar .ask-input {
+    border-color: transparent;
+  }
+}
+/* 兩欄版面：對齊右欄的內文，不蓋到目錄 */
+@media (min-width: 1100px) {
+  .ask-bar {
+    left: calc(50% - var(--reader-w) / 2 + var(--gutter) + var(--reader-side-w) + var(--reader-gap));
+    right: calc(50% - var(--reader-w) / 2 + var(--gutter));
+    width: auto;
+    max-width: none;
+    margin: 0;
   }
 }
 
@@ -42,7 +69,6 @@
   gap: 8px;
   padding: 8px var(--gutter);
   border-bottom: 1px solid var(--rule);
-  background: var(--page);
   border-radius: inherit;
 }
 

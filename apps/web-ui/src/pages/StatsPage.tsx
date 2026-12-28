@@ -1,5 +1,5 @@
 import { api } from '../api'
-import { Loading, Notice } from '@ponywen0819/ui-kit'
+import { Loading, Meter, Notice } from '@ponywen0819/ui-kit'
 import { useDocumentTitle, useFetch, useRecovered } from '../hooks'
 import type { FeedbackStats, InterestDrift, SourceHealthRow, StatRow } from '../types'
 
@@ -22,7 +22,7 @@ function Table({ label, rows }: { label: string; rows: StatRow[] }) {
   return (
     <section className="stats-group">
       <h2>{label}</h2>
-      <table className="stats-table" aria-label={label}>
+      <table className="ui-table" aria-label={label}>
         <thead>
           <tr>
             <th scope="col">{label}</th>
@@ -37,7 +37,9 @@ function Table({ label, rows }: { label: string; rows: StatRow[] }) {
               <th scope="row">{r.name}</th>
               <td>{r.pos}</td>
               <td>{r.neg}</td>
-              <td>{r.pos + r.neg > 0 ? Math.round((100 * r.pos) / (r.pos + r.neg)) : 0}%</td>
+              <td>
+                <Meter value={r.pos + r.neg > 0 ? r.pos / (r.pos + r.neg) : 0} />
+              </td>
             </tr>
           ))}
         </tbody>
@@ -71,7 +73,7 @@ function SourceHealthSection({ rows }: { rows?: SourceHealthRow[] }) {
   return (
     <section className="stats-group">
       <h2>來源健康度與信噪比（近 30 天）</h2>
-      <table className="stats-table" aria-label="來源健康度與信噪比">
+      <table className="ui-table" aria-label="來源健康度與信噪比">
         <thead>
           <tr>
             <th scope="col">來源</th>
@@ -85,12 +87,14 @@ function SourceHealthSection({ rows }: { rows?: SourceHealthRow[] }) {
           {rows.slice(0, TOP).map((r) => (
             <tr key={r.name}>
               <th scope="row">{r.name}</th>
-              <td>{HEALTH_LABEL[r.status]}</td>
+              <td className={`stats-${r.status}`}>{HEALTH_LABEL[r.status]}</td>
               <td>
                 {r.fetched} / {r.curated}（{Math.round(r.curated_rate * 100)}%）
               </td>
               <td>{r.errors}</td>
-              <td>{r.approval_rate == null ? '—' : `${Math.round(r.approval_rate * 100)}%`}</td>
+              <td>
+                <Meter value={r.approval_rate} />
+              </td>
             </tr>
           ))}
         </tbody>
@@ -117,9 +121,11 @@ export function StatsPage() {
       )}
       <DriftSection drift={data.drift} />
       <SourceHealthSection rows={data.source_health} />
-      {GROUPS.map(([key, label]) => (
-        <Table key={key} label={label} rows={data.groups[key]} />
-      ))}
+      <div className="stats-grid">
+        {GROUPS.map(([key, label]) => (
+          <Table key={key} label={label} rows={data.groups[key]} />
+        ))}
+      </div>
     </>
   )
 }

@@ -16,24 +16,31 @@
   margin-top: 24px;
   overflow-x: auto;
 }
-.stats-table {
-  width: 100%;
-  border-collapse: collapse;
-  font-size: var(--fs-list);
-}
-.stats-table th,
-.stats-table td {
-  padding: 6px 8px;
-  border-bottom: 1px solid var(--rule);
-  text-align: right;
-  white-space: nowrap;
-}
-.stats-table th:first-child {
-  text-align: left;
-  white-space: normal;
-  overflow-wrap: anywhere;
-}
 .stats-note {
   color: var(--muted);
   font-size: var(--fs-list);
+}
+
+.stats-failing {
+  color: var(--danger);
+}
+.stats-degraded,
+.stats-low_snr {
+  color: var(--warn);
+}
+.stats-silent {
+  color: var(--muted);
+}
+@media (min-width: 1024px) {
+  .stats-grid {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 0 48px;
+    align-items: start;
+  }
+}
+/* 來源、關鍵字的名稱可能很長 */
+.stats-group .ui-table th:first-child {
+  white-space: normal;
+  overflow-wrap: anywhere;
 }

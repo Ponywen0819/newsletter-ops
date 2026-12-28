@@ -1,9 +1,23 @@
 import type { ReactNode } from 'react'
 import { listItemPlainText } from '../reportUnits'
-import type { Block, ListItem } from '../types'
+import type { Block, InlineNode, ListItem } from '../types'
 import { Inline } from './Inline'
 
 export type RenderActions = (uids: string[], quote: string) => ReactNode
+
+/** 條列開頭的「最新進展：」「各方說法：」加粗，一眼找得到要看的那一條。 */
+const LEAD = /^[^：，。、（）\s]{2,6}：/
+function LeadInline({ nodes }: { nodes: InlineNode[] }) {
+  const first = nodes[0]
+  const lead = first?.type === 'text' ? LEAD.exec(first.text)?.[0] : undefined
+  if (first?.type !== 'text' || !lead) return <Inline nodes={nodes} />
+  return (
+    <>
+      <strong className="lead">{lead}</strong>
+      <Inline nodes={[{ ...first, text: first.text.slice(lead.length) }, ...nodes.slice(1)]} />
+    </>
+  )
+}
 
 function Items({
   items,
@@ -20,7 +34,7 @@ function Items({
     <ul>
       {items.map((item, i) => (
         <li key={i} data-uids={item.uids?.length ? item.uids.join(',') : undefined}>
-          <Inline nodes={item.inline} />
+          <LeadInline nodes={item.inline} />
           {item.children && <Items items={item.children} votable={votable} renderActions={renderActions} getQuote={getQuote} />}
           {votable && item.uids?.length && renderActions ? renderActions(item.uids, getQuote(item)) : null}
         </li>

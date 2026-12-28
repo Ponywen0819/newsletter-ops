@@ -1,59 +1,10 @@
-/* /ops：維運。顏色只用 base.css 的變數，亮暗主題自動跟著換 */
-.ops-nav {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 4px 16px;
-  margin: 4px 0 20px;
-  border-bottom: 1px solid var(--rule);
-}
-.ops-nav a {
-  display: inline-flex;
-  align-items: center;
-  min-height: 36px;
-  color: var(--link);
-  text-decoration: none;
-  border-bottom: 2px solid transparent;
-  margin-bottom: -1px; /* 選中的底線蓋在分隔線上 */
-}
-.ops-nav a[aria-current='page'] {
-  color: var(--heading);
-  font-weight: 600;
-  border-bottom-color: var(--link);
-}
+/* /ops：維運。分頁籤、狀態列、資料表在 ui-kit */
 
 .ops-section {
-  margin: 0 0 28px;
+  margin: 0 0 44px;
 }
 .ops-section h2 {
   margin: 0 0 8px;
-}
-
-/* 狀態表：手機 dt 在上、dd 在下；平板以上兩欄（同 .auth-status） */
-.ops-dl {
-  display: grid;
-  gap: 2px 0;
-  margin: 8px 0;
-  font-size: 14px;
-  line-height: 1.5;
-}
-.ops-dl dt {
-  color: var(--muted);
-}
-.ops-dl dd {
-  margin: 0;
-  overflow-wrap: anywhere;
-}
-.ops-dl dd + dt {
-  margin-top: 10px;
-}
-@media (min-width: 768px) {
-  .ops-dl {
-    grid-template-columns: max-content 1fr;
-    gap: 6px 16px;
-  }
-  .ops-dl dd + dt {
-    margin-top: 0;
-  }
 }
 
 .ops-ok {
@@ -125,14 +76,25 @@
   padding: 0;
 }
 .ops-switches li {
-  margin: 0 0 10px;
-  font-size: 14px;
+  margin: 0;
+  font-size: 15px;
 }
 .ops-switch-row {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: 6px 12px;
+}
+/* 開關一列：說明在中間、按鈕靠右 */
+.ops-switches li {
+  padding: 10px 0;
+  border-top: 1px solid var(--rule);
+}
+.ops-switch-row > .ops-btn {
+  margin-left: auto;
+}
+.ops-switch-row > .ops-btn + .ops-btn {
+  margin-left: 0;
 }
 .ops-btn-sm {
   padding: 4px 10px;
@@ -246,44 +208,20 @@
   overflow: auto;
   border: 1px solid var(--rule);
   border-radius: 6px;
-  background: var(--page);
-  font: 12px/1.5 var(--mono);
+  background: var(--card);
+  font: 12px/1.6 var(--mono);
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
 
-/* 寬表格：在卡片裡水平捲動，頁面本身不會有水平捲軸 */
-.ops-table-wrap {
-  overflow-x: auto;
-  margin: 8px 0 16px;
-}
-.ops-table {
-  border-collapse: collapse;
-  font-size: 13px;
-  white-space: nowrap;
-}
-.ops-table th,
-.ops-table td {
-  padding: 6px 10px;
-  border-bottom: 1px solid var(--rule);
-  text-align: right;
-}
-.ops-table th[scope='row'],
-.ops-table thead th:first-child {
-  text-align: left;
-}
 /* 執行紀錄欄位多、要水平捲動：日期欄固定在左邊，往右看數字時還對得到是哪一天（來源表的名稱欄長，不固定） */
-.ops-table:not(.ops-feeds) th[scope='row'],
-.ops-table:not(.ops-feeds) thead th:first-child {
+.ops-runs th[scope='row'],
+.ops-runs thead th:first-child {
   position: sticky;
   left: 0;
   z-index: 1;
-  background: var(--card);
+  background: var(--page);
   box-shadow: inset -1px 0 0 var(--rule);
-}
-.ops-table thead th {
-  color: var(--muted);
-  font-weight: 600;
 }
 .ops-feeds th,
 .ops-feeds td {
@@ -306,8 +244,7 @@ details summary {
 
 @media (pointer: coarse) {
   .ops-btn,
-  .ops-row select,
-  .ops-nav a {
+  .ops-row select {
     min-height: 44px;
   }
 }
@@ -317,4 +254,44 @@ details summary {
   color: var(--ok);
   border-color: var(--ok);
   background: transparent;
+}
+
+.ops-note {
+  max-width: 52em;
+}
+.ops-nil {
+  color: var(--border);
+}
+/* 同一天的第二次以後：日期淡掉，一天一天看得出分界 */
+.ops-runs [data-same-day] th {
+  color: transparent;
+}
+.ops-runs tr:has(+ [data-same-day]) > :is(th, td) {
+  border-bottom-color: transparent;
+}
+h2 .ops-hint {
+  font-family: var(--font);
+}
+/* 來源表：各主題的欄寬一致，長備註換行 */
+.ops-feeds td:last-child {
+  min-width: 16em;
+  white-space: normal;
+}
+@media (min-width: 1024px) {
+  .ops-feeds {
+    table-layout: fixed;
+  }
+  .ops-feeds th:nth-child(1) {
+    width: 20%;
+    white-space: normal;
+  }
+  .ops-feeds th:nth-child(2) {
+    width: 8%;
+  }
+  .ops-feeds th:nth-child(3) {
+    width: 36%;
+  }
+  .ops-feeds td:last-child {
+    overflow-wrap: anywhere;
+  }
 }

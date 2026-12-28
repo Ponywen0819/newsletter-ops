@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import { NavLink, useSearchParams } from 'react-router-dom'
 import { api } from '../api'
 import { EXTERNAL } from '../components/Inline'
-import { Loading } from '@ponywen0819/ui-kit'
+import { Loading, Tabs } from '@ponywen0819/ui-kit'
 import { useDocumentTitle, useFetch } from '../hooks'
 import type { MetricsRun, OpsJob, OpsKind, OpsStatus, RunStep, SourceFile } from '../types'
 
@@ -33,7 +33,16 @@ const EXIT_HINT: Record<number, string> = {
 }
 const SAFE_HREF = /^https?:\/\//i
 
-const when = (iso: string | null | undefined) => (iso ? new Date(iso).toLocaleString('zh-TW', { hour12: false }) : '—')
+const day = (d: Date) => d.toLocaleDateString('zh-TW', { month: 'numeric', day: 'numeric' })
+const clock = (d: Date) => d.toLocaleTimeString('zh-TW', { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' })
+const when = (iso: string | null | undefined) => {
+  if (!iso) return '—'
+  const d = new Date(iso)
+  return `${day(d)} ${clock(d)}`
+}
+/** 起訖時間；同一天的話結束只寫時間 */
+const span = (from: string | null | undefined, to: string) =>
+  from && day(new Date(from)) === day(new Date(to)) ? `${when(from)} → ${clock(new Date(to))}` : `${when(from)} → ${when(to)}`
 const stepLabel = (step: string | null | undefined) => (step && step in STEP_LABEL ? STEP_LABEL[step as RunStep] : step || '?')
 /** 重跑從失敗的那步開始；寄信需要排版的輸出，所以從排版（同 worker 的 resume_from） */
 const resumeFrom = (step: string | null | undefined): RunStep =>
@@ -49,13 +58,13 @@ function exitText(code: number | null | undefined, step?: string | null): string
 
 function OpsNav() {
   return (
-    <nav className="ops-nav" aria-label="維運">
+    <Tabs label="維運">
       <NavLink to="/ops" end>
         執行
       </NavLink>
       <NavLink to="/ops/metrics">執行紀錄</NavLink>
       <NavLink to="/ops/config">設定</NavLink>
-    </nav>
+    </Tabs>
   )
 }
 
@@ -126,7 +135,7 @@ function WorkerView({ status }: { status: OpsStatus }) {
   const { worker } = status
   const current = worker.current
   return (
-    <dl className="ops-dl">
+    <dl className="ui-dl ui-dl-strip">
       <dt>worker</dt>
       <dd className={worker.online ? 'ops-ok' : 'ops-bad'}>
         {worker.online ? '運作中' : '連不上'}
@@ -159,14 +168,14 @@ function LastRun({ status }: { status: OpsStatus }) {
   if (!last) return <p className="ops-note">還沒有執行紀錄。</p>
   const failed = !!last.exit_code
   return (
-    <dl className="ops-dl">
+    <dl className="ui-dl ui-dl-strip">
       <dt>日期</dt>
       <dd>
         {last.date}（{TRIGGER_LABEL[last.trigger] ?? last.trigger}）
       </dd>
       <dt>時間</dt>
       <dd>
-        {when(last.started_at)} → {last.finished_at ? when(last.finished_at) : '還在跑'}
+        {last.finished_at ? span(last.started_at, last.finished_at) : `${when(last.started_at)} → 還在跑`}
       </dd>
       <dt>結果</dt>
       <dd className={last.finished_at ? (failed ? 'ops-bad' : 'ops-ok') : undefined}>
@@ -187,7 +196,7 @@ function JobView({ status }: { status: OpsStatus }) {
   const state = jobState(job)
   return (
     <>
-      <dl className="ops-dl">
+      <dl className="ui-dl ui-dl-strip">
         <dt>工作</dt>
         <dd>
           {KIND_LABEL[job.kind] ?? job.kind}
@@ -195,8 +204,7 @@ function JobView({ status }: { status: OpsStatus }) {
         </dd>
         <dt>時間</dt>
         <dd>
-          {when(job.started_at ?? job.requested_at)}
-          {job.finished_at && ` → ${when(job.finished_at)}`}
+          {job.finished_at ? span(job.started_at ?? job.requested_at, job.finished_at) : when(job.started_at ?? job.requested_at)}
         </dd>
         <dt>狀態</dt>
         <dd className={state.tone ? `ops-${state.tone}` : undefined}>{state.text}</dd>
@@ -544,6 +552,8 @@ function secs(s: number | undefined): string {
   return `${m}m${String(Math.round(s - m * 60)).padStart(2, '0')}s`
 }
 
+/** 沒有值的格子淡掉，有數字的才看得清楚 */
+const Cell = ({ children }: { children: string }) => <td className={children === '—' ? 'ops-nil' : undefined}>{children}</td>
 const num = (n: number | null | undefined) => (n === null || n === undefined ? '—' : n.toLocaleString('en-US'))
 
 function resultText(run: MetricsRun): { text: string; tone?: 'ok' | 'bad' } {
@@ -554,8 +564,8 @@ function resultText(run: MetricsRun): { text: string; tone?: 'ok' | 'bad' } {
 
 function MetricsTable({ runs, showLabel }: { runs: MetricsRun[]; showLabel: boolean }) {
   return (
-    <div className="ops-table-wrap">
-      <table className="ops-table">
+    <div className="ui-table-wrap">
+      <table className="ui-table ops-runs">
         <thead>
           <tr>
             <th scope="col">日期</th>
@@ -579,23 +589,23 @@ function MetricsTable({ runs, showLabel }: { runs: MetricsRun[]; showLabel: bool
           {runs.map((run, i) => {
             const result = resultText(run)
             return (
-              <tr key={`${run.date}-${run.time}-${i}`}>
+              <tr key={`${run.date}-${run.time}-${i}`} data-same-day={run.date === runs[i - 1]?.date || undefined}>
                 <th scope="row">{run.date}</th>
                 <td>
                   {run.time}
                   {run.trigger && run.trigger !== 'schedule' && <span className="ops-hint"> {TRIGGER_LABEL[run.trigger] ?? run.trigger}</span>}
                 </td>
                 {showLabel && <td>{run.label}</td>}
-                <td className={result.tone ? `ops-${result.tone}` : undefined}>{result.text}</td>
-                <td>{secs(run.seconds.pipeline)}</td>
+                <td className={result.tone ? `ops-${result.tone}` : 'ops-nil'}>{result.text}</td>
+                <Cell>{secs(run.seconds.pipeline)}</Cell>
                 {STAGE_COLS.map(([stage]) => (
-                  <td key={stage}>{secs(run.seconds[stage])}</td>
+                  <Cell key={stage}>{secs(run.seconds[stage])}</Cell>
                 ))}
-                <td>{num(run.items)}</td>
-                <td>{num(run.tokens?.input)}</td>
-                <td>{num(run.tokens?.output)}</td>
-                <td>{num(run.turns)}</td>
-                <td>{run.usd === null ? '—' : run.usd.toFixed(2)}</td>
+                <Cell>{num(run.items)}</Cell>
+                <Cell>{num(run.tokens?.input)}</Cell>
+                <Cell>{num(run.tokens?.output)}</Cell>
+                <Cell>{num(run.turns)}</Cell>
+                <Cell>{run.usd === null ? '—' : run.usd.toFixed(2)}</Cell>
               </tr>
             )
           })}
@@ -697,8 +707,8 @@ function SourceTable({ source }: { source: SourceFile }) {
           {defaults.map(([k, v]) => `${k} = ${JSON.stringify(v)}`).join('、')}
         </p>
       )}
-      <div className="ops-table-wrap">
-        <table className="ops-table ops-feeds">
+      <div className="ui-table-wrap">
+        <table className="ui-table ops-feeds">
           <thead>
             <tr>
               <th scope="col">名稱</th>

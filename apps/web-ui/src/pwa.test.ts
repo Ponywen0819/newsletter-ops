@@ -29,8 +29,8 @@ describe('manifest', () => {
       start_url: '/',
       scope: '/',
       display: 'standalone',
-      theme_color: '#ffffff',
-      background_color: '#f3f4f6',
+      theme_color: '#f5f5f3',
+      background_color: '#f5f5f3',
     })
     // 外掛會偷用 package.json 的 description（開發者用的說明）：確認我們有明確設定
     expect(m.description).not.toMatch(/Vite|JSON API/)
@@ -66,8 +66,8 @@ describe('index.html', () => {
 
   it('theme-color（ui-kit 的 themeInit 插的）與 apple-touch-icon 在，圖示檔存在', () => {
     const html = read('index.html')
-    expect(html).toContain('<meta name="theme-color" media="(prefers-color-scheme: light)" content="#ffffff"')
-    expect(html).toContain('<meta name="theme-color" media="(prefers-color-scheme: dark)" content="#1f2937"')
+    expect(html).toContain('<meta name="theme-color" media="(prefers-color-scheme: light)" content="#f5f5f3"')
+    expect(html).toContain('<meta name="theme-color" media="(prefers-color-scheme: dark)" content="#151617"')
     const icon = html.match(/<link rel="apple-touch-icon" href="([^"]+)"/)
     expect(icon).not.toBeNull()
     expect(existsSync(join(out, icon![1].slice(1)))).toBe(true)
