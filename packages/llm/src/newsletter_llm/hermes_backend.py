@@ -212,6 +212,8 @@ class _Accumulator:
     def __init__(self, on_tool=None):
         self.calls: list = []
         self.tools: dict = {}
+        self.results: list = []  # 每次工具呼叫的 {tool, input, result}；給提早收尾的呼叫端
+        self.writing = False     # 最後一次工具呼叫之後已開始輸出文字
         self._pending: dict = {}
         self._on_tool = on_tool  # (claude_name, args) -> None；給呼叫端串流狀態事件
 
@@ -221,6 +223,7 @@ class _Accumulator:
 
     def start(self, call_id, name, args):
         cn = self._claude_name(name)
+        self.writing = False
         self._pending[call_id] = (cn, time.monotonic())
         self.calls.append({"tool": cn, "input": args})
         if self._on_tool is not None:
@@ -229,6 +232,7 @@ class _Accumulator:
 
     def complete(self, call_id, name, args, result):
         cn, t0 = self._pending.pop(call_id, (self._claude_name(name), None))
+        self.results.append({"tool": cn, "input": args, "result": str(result or "")})
         if t0 is not None:
             sec = round(time.monotonic() - t0, 2)
             prev = self.tools.get(cn) or {"calls": 0, "seconds": 0.0}
@@ -339,6 +343,7 @@ def _build_params(cfg: dict, model: str, toolsets: list, registry, max_turns: in
     if on_message is not None:
         def _delta(text):
             if text:
+                acc.writing = True
                 try:
                     on_message({"type": "text", "text": text})
                 except Exception as exc:
@@ -513,13 +518,29 @@ def run_chat(prompt: str, *, model: str | None = None, system_prompt: str | None
         return usage, error, time.monotonic() - t0
 
 
+def _interrupt_at(agent, acc: _Accumulator, deadline: float | None, done: threading.Event) -> None:
+    """到了 deadline（monotonic）就中斷 agent；正在輸出文字時先不打斷，等它寫完或又去用工具。"""
+    if deadline is None:
+        return
+
+    def watch() -> None:
+        wait = max(0.0, deadline - time.monotonic())
+        while not done.wait(wait):
+            if not acc.writing:
+                agent.interrupt()  # 重複送：Hermes 在回合開始時會清掉先到的中斷
+            wait = 0.5
+
+    threading.Thread(target=watch, daemon=True).start()
+
+
 def run(prompt: str, *, tools: list, max_turns: int, token, tag: str,  # noqa: PLR0913
         on_message=None, system_prompt: str | None = None, custom_tools: list | None = None,
-        **options):
+        stop_after: float | None = None, **options):
     """與 runner.run 同契約回 (usage, error, wall)。token 被忽略（本地端沒有
     OAuth token 概念）；options 只認 model（claude 名會映射到本地模型）。
     不需工具的單輪請求（如 ask_json 的 cluster／kg）預設直連 /chat/completions（runner='chat'）
-    避開 Hermes 系統提示開銷；需要工具、串流回呼或 probe 時走 Hermes AIAgent。"""
+    避開 Hermes 系統提示開銷；需要工具、串流回呼或 probe 時走 Hermes AIAgent。
+    stop_after：滿幾秒就中斷 agent；被中斷時 usage.interrupted 為 True，已查到的內容在 usage.tool_results。"""
     if (not tools and not custom_tools and on_message is None and tag != "probe"
             and _direct_chat_enabled() and options.get("direct_chat", True)):
         json_mode = bool(options.get("json_mode", tag in _DIRECT_CHAT_JSON_TAGS))
@@ -530,6 +551,8 @@ def run(prompt: str, *, tools: list, max_turns: int, token, tag: str,  # noqa: P
     error = None
     registered_names: list[str] = []
     registry = None
+    acc = _Accumulator()
+    done = threading.Event()
     try:
         AIAgent, registry = _load()
         cfg = config()
@@ -545,9 +568,11 @@ def run(prompt: str, *, tools: list, max_turns: int, token, tag: str,  # noqa: P
                 params["ephemeral_system_prompt"] = system_prompt
             with _isolate_stdout():
                 agent = AIAgent(**params)
+        _interrupt_at(agent, acc, None if stop_after is None else t0 + stop_after, done)
         with _isolate_stdout():
             res = agent.run_conversation(user_message=prompt)
         usage = _normalize(res, model, acc)
+        usage.interrupted = bool(res.get("interrupted"))
         if on_message is not None:
             try:
                 on_message({"type": "result", "text": usage.result.result,
@@ -565,9 +590,11 @@ def run(prompt: str, *, tools: list, max_turns: int, token, tag: str,  # noqa: P
             usage.error = {"auth": "authentication_failed", "quota": "rate_limit"}[kind]
             usage.error_text = error[:300]
     finally:
+        done.set()
         if registered_names:
             with _REGISTRY_LOCK:
                 _unregister_custom_tools(registry, registered_names)
+    usage.tool_results = acc.results
     return usage, error, time.monotonic() - t0
 
 

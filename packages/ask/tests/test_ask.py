@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import threading
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
@@ -166,3 +167,68 @@ def test_read_file_sandbox_and_no_hermes_file_toolset(root):
     assert "只允許讀取" in rf({"file_path": ".env"})
     assert "只允許讀取" in rf({"file_path": "config/config.json"})
     assert "只允許讀取" in rf({"file_path": "../.env"})
+
+
+def test_timeout_is_recorded_with_steps(root, monkeypatch):
+    monkeypatch.setattr(ask, "DEADLINE", 0.2)
+    release, late = threading.Event(), threading.Event()
+
+    def stuck(prompt, emit):
+        emit({"type": "status", "text": "搜尋：x"})
+        release.wait(5)
+        emit({"type": "text", "text": "太晚了"})
+        late.set()
+        return ask.AgentResult("太晚了")
+
+    code, events = run(root, {"question": "q", "date": DATE}, stuck)
+    release.set()
+    assert late.wait(5)
+    assert code == 7 and [e["type"] for e in events] == ["start", "status", "error"]
+    assert events[-1]["kind"] == "timeout"
+    [rec] = asks.read(root)
+    assert rec["status"] == "error" and rec["kind"] == "timeout"
+    assert [s["text"] for s in rec["steps"]] == ["搜尋：x"]
+
+
+def test_prompt_carries_last_two_answers_of_same_report(root):
+    for i, (date, status) in enumerate([(DATE, "ok"), (DATE, "ok"), (DATE, "error"), (DATE, "ok"), ("2026-12-01", "ok")]):
+        asks.append(root, {"id": str(i), "at": "2026-12-01T08:00:00+08:00", "date": date, "status": status,
+                           "question": f"舊問題{i}", "answer": f"舊答案{i}" if status == "ok" else ""})
+    agent = FakeAgent(ask.AgentResult("答"))
+    run(root, {"question": "q", "date": DATE}, agent)
+    [prompt] = agent.prompts
+    assert [i for i in range(5) if f"舊問題{i}" in prompt] == [1, 3]
+    assert prompt.index("舊答案1") < prompt.index("舊答案3")
+
+
+def test_wrap_up_prompt_keeps_newest_within_limit():
+    found = [{"tool": "WebSearch", "input": {"query": f"q{i}"}, "result": str(i) * 5000} for i in range(6)]
+    prompt = ask.build_wrap_up_prompt("原題", found)
+    assert prompt.startswith("原題") and "q0" not in prompt and "q1" not in prompt
+    assert prompt.index("q2") < prompt.index("q5")
+    assert len(prompt) < ask.MAX_FOUND_CHARS + 500
+    assert "沒有查到內容" in ask.build_wrap_up_prompt("原題", [])
+
+
+def test_interrupted_run_is_answered_without_tools(root, monkeypatch):
+    from newsletter_llm import runner
+    calls = []
+
+    def fake_run(prompt, **kw):
+        calls.append((prompt, kw))
+        usage = runner.Usage()
+        if len(calls) == 1:
+            usage.interrupted = True
+            usage.tool_results = [{"tool": "WebSearch", "input": {"query": "x"}, "result": "查到的事"}]
+        else:
+            usage.result = type("R", (), {"is_error": False, "subtype": "success", "result": "整理後的答案", "total_cost_usd": None})()
+        return usage, None, 1.0
+
+    monkeypatch.setattr(runner, "ready", lambda: True)
+    monkeypatch.setattr(runner, "pick_auth", lambda tag: runner.Auth("x"))
+    monkeypatch.setattr(runner, "run", fake_run)
+    monkeypatch.setattr(runner, "log_usage", lambda *a: None)
+    code, events = run(root, {"question": "q", "date": DATE}, None)
+    assert code == 0 and events[-1]["answer"] == "整理後的答案"
+    assert calls[0][1]["stop_after"] == ask.WRAP_UP_AFTER
+    assert calls[1][1]["tools"] == [] and "查到的事" in calls[1][0]
