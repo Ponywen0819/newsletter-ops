@@ -25,11 +25,15 @@ def _clean_header(value: str) -> str:
     return " ".join(str(value).replace("\r", " ").replace("\n", " ").split())
 
 
+DATA_DIRS = ("reports", "data", "state", "logs")  # 映像裡是指到 volume 的 symlink
+
+
 def _within_root(raw: str, root: Path) -> Path:
     resolved_root = root.resolve()
+    allowed = (resolved_root, *((resolved_root / d).resolve() for d in DATA_DIRS))
     p = Path(raw)
     target = (p if p.is_absolute() else resolved_root / p).resolve()
-    if not target.is_relative_to(resolved_root):
+    if not any(target.is_relative_to(d) for d in allowed):
         raise ValueError(f"路徑超出資料根目錄：{raw}")
     return target
 

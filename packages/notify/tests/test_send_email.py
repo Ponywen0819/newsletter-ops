@@ -3,6 +3,7 @@ import json
 from datetime import datetime
 from email import message_from_bytes, policy
 
+import pytest
 from newsletter_notify import send_email
 from newsletter_notify.send_email import build, build_notice, write_outbox
 
@@ -71,3 +72,16 @@ def test_notice_attachment(tmp_path):
     att = next(msg.iter_attachments())
     assert msg.get_body(("plain",)).get_content() == "t\n" and att.get_filename() == "f.jsonl"
     assert att.get_content() == b'{"uid": "x"}\n'
+
+
+def test_within_root_symlinked_data(tmp_path):
+    """映像的 reports/ 等是指到 volume 的 symlink：放行，其他 root 外的路徑照擋。"""
+    root, volume = tmp_path / "app", tmp_path / "volume"
+    root.mkdir()
+    (volume / "reports").mkdir(parents=True)
+    (root / "reports").symlink_to(volume / "reports")
+    html = volume / "reports" / "r.html"
+    assert send_email._within_root(str(html), root) == send_email._within_root("reports/r.html", root) == html.resolve()
+    for bad in (str(volume / "other.html"), "reports/../../secret", "/etc/passwd"):
+        with pytest.raises(ValueError):
+            send_email._within_root(bad, root)
