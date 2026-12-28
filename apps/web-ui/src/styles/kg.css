@@ -117,7 +117,7 @@
 
 .kg-date {
   fill: var(--muted);
-  font-size: 11px;
+  font-size: 12px;
 }
 .kg-guide {
   stroke: var(--rule);
@@ -162,7 +162,7 @@
 }
 .kg-node text {
   fill: var(--text);
-  font-size: 11px;
+  font-size: 12px;
 }
 .kg-node-disputed circle {
   stroke: var(--warn);
@@ -228,7 +228,7 @@
   display: inline-block;
   padding: 0 8px;
   border-radius: 999px;
-  font-size: 11px;
+  font-size: 12px;
   line-height: 1.7;
   white-space: nowrap;
 }
