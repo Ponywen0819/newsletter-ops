@@ -13,7 +13,6 @@
 
 /* /stats 回饋統計：窄螢幕表格可以橫向捲動，不撐破卡片 */
 .stats-group {
-  margin-top: 24px;
   overflow-x: auto;
 }
 .stats-note {
