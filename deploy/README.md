@@ -48,7 +48,7 @@ web 本身沒有登入，安全全靠前面的閘門。閘門的實作在 servic
 ```bash
 git clone https://github.com/Ponywen0819/newsletter-ops.git ~/newsletter-ops && cd ~/newsletter-ops
 cp .env.example .env && chmod 600 .env
-$EDITOR .env      # GMAIL_USER、GMAIL_APP_PASSWORD、NEWSLETTER_LLM_API_KEY
+$EDITOR .env      # GMAIL_USER、GMAIL_APP_PASSWORD、NEWSLETTER_LLM_BASE_URL、NEWSLETTER_LLM_API_KEY
 ```
 
 LLM 端點用環境變數設定：`NEWSLETTER_LLM_BASE_URL`、`NEWSLETTER_LLM_MODEL`、`NEWSLETTER_LLM_API_KEY`（worker 呼叫本地模型用；預設值與設定見 [.env.example](../.env.example) 與 [llm/README.md](../packages/llm/README.md)「設定：環境變數」）。
