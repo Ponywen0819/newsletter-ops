@@ -23,14 +23,23 @@ stdout 每行輸出一個 JSON 物件（`ensure_ascii=False`、即時 flush）�
 - `{"type": "status", "text": "..."}`：工具進度（`搜尋：…`、`讀取網頁：…`、`查閱：…`，`Read` 路徑轉為相對 `ROOT` 的 POSIX 路徑）。
 - `{"type": "text", "text": "..."}`：agent 輸出文字片段。
 - `{"type": "done", "id": "...", "answer": "...", "blocks": [...], "sources": [...]}`：完成，含 `report_data.parse_markdown` 解析結果。
-- `{"type": "error", "kind": "invalid|limit|auth|quota|failed", "message": "..."}`：失敗事件。
+- `{"type": "error", "kind": "invalid|limit|auth|quota|timeout|failed", "message": "..."}`：失敗事件。
 
-exit code：`0` 成功、`1` 其他失敗、`2` 輸入不合法、`3` 超過每日上限、`5` 授權失敗、`6` 額度用完。
+exit code：`0` 成功、`1` 其他失敗、`2` 輸入不合法、`3` 超過每日上限、`5` 授權失敗、`6` 額度用完、`7` 逾時。
+
+## 時限
+
+- 滿 `WRAP_UP_AFTER`（200 秒）就中斷查詢，改用已查到的內容直接作答（不開工具）；當下已在輸出回答時不打斷。
+- 滿 `DEADLINE`（285 秒）仍沒有答案就寫一筆 `timeout` 紀錄並結束。它必須比 worker 的 `ASK_TIMEOUT`（300 秒）短，否則程序先被砍、留不下紀錄。
+
+## 前文
+
+有 `date` 時，prompt 會帶入同一份晨報最近 2 題成功的問答（每則答案最多 1500 字）。
 
 ## 紀錄欄位（`state/asks.jsonl`）
 
 `invalid` 與 `limit` 不寫紀錄也不呼叫 agent；其餘每次追問透過 `newsletter_shared.asks.append` 加鎖寫入一筆：
-`id`、`at`（含時區 ISO）、`date`、`question`、`quote`、`uids`、`status`（`ok`/`error`）、`kind`（僅錯誤）、`answer`（錯誤時空字串）、`usd`、`seconds`、`topics`（選取 `uids` 在當日 curated 對應的去重排序主題）。
+`id`、`at`（含時區 ISO）、`date`、`question`、`quote`、`uids`、`status`（`ok`/`error`）、`kind`（僅錯誤）、`answer`（錯誤時空字串）、`usd`、`seconds`、`topics`（選取 `uids` 在當日 curated 對應的去重排序主題）、`steps`（每次查詢的 `{t, text}`，`t` 是開始後的秒數；看得出是查太多輪還是某一步卡住）。
 
 ## 權限與提示注入防護
 
