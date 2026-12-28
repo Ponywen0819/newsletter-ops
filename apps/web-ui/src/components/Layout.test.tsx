@@ -85,3 +85,8 @@ describe('跳到主要內容', () => {
     expect(screen.getByRole('navigation', { name: '主選單' })).toBeInTheDocument()
   })
 })
+
+it('標頭有回入口網站的連結', () => {
+  open(() => 200)
+  expect(screen.getByRole('link', { name: '回到 ponygames' })).toHaveAttribute('href', 'https://home.ponygames.net/')
+})
