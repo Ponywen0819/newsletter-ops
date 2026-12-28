@@ -46,6 +46,21 @@ afterEach(() => {
 })
 
 describe('AskBar 與 ReportPanel 整合', () => {
+  it('面板展開時，在捲不動的地方捲動不會帶動背後的報告', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => Response.json({ date: '2026-07-18', asks: [] })))
+    render(<ReportPanel report={report} marks={{}} />)
+    const input = screen.getByLabelText('追問內容')
+    // false 表示已被 preventDefault
+    const wheel = (el: Element) => el.dispatchEvent(new WheelEvent('wheel', { bubbles: true, cancelable: true }))
+    expect(wheel(input)).toBe(true)
+    await userEvent.click(input)
+    const collapse = await screen.findByRole('button', { name: '收合' })
+    expect(wheel(collapse)).toBe(false)
+    expect(wheel(input)).toBe(false)
+    await userEvent.click(collapse)
+    expect(wheel(input)).toBe(true)
+  })
+
   it('第一次展開時載入當日歷史追問；收合再展開不重複請求', async () => {
     const history: AskRecord[] = [
       {
