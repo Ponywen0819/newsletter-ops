@@ -31,6 +31,7 @@ export function Layout({ variant }: { variant: 'reader' | 'single' }) {
   useSyncExternalStore(subscribeSync, getSyncVersion) // 背景同步寫回 localStorage 時觸發重繪
   return (
     <AppShell
+      portal={{ href: 'https://home.ponygames.net/', label: 'ponygames' }}
       brand="晨報"
       nav={
         <>

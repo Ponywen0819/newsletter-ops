@@ -62,6 +62,8 @@ class Usage:
         self.result = None
         self.tools: dict[str, dict] = {}
         self.calls: list[dict] = []          # 每次工具呼叫的名稱與輸入，給稽核用（例如 search 的 query）
+        self.tool_results: list[dict] = []   # 每次工具呼叫的 {tool, input, result}
+        self.interrupted = False             # 到了 stop_after 被中斷，result 不是完整答案
         self.models: dict[str, int] = {}
         self.error: str | None = None       # 後端回報的錯誤類型：authentication_failed / rate_limit ...
         self.error_text: str = ""           # 帶著 error 的那則結果的文字（端點／模型產生的說明）
@@ -105,7 +107,7 @@ def run(prompt: str, *, tools: list[str], max_turns: int, token: str, tag: str, 
         custom_tools: list | None = None, **options) -> tuple[Usage, str | None, float]:
     """跑一次 agent，回傳 (usage, 例外, 耗時秒數)。一律走 Hermes 本地模型後端
     （hermes_backend.run）：只開 tools 裡的工具；token 被忽略（本地端從環境讀金鑰）；
-    options 只認 model（claude 系模型名會映射到本地模型）。"""
+    options 認 model（claude 系模型名會映射到本地模型）與 stop_after（滿幾秒就中斷）。"""
     return hermes_backend.run(prompt, tools=tools, max_turns=max_turns, token=token, tag=tag,
                               on_message=on_message, system_prompt=system_prompt,
                               custom_tools=custom_tools, **options)

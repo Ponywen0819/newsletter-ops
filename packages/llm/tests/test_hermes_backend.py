@@ -7,6 +7,8 @@ from __future__ import annotations
 
 import json
 import sys
+import threading
+import time
 from pathlib import Path
 
 import pytest
@@ -356,3 +358,35 @@ def test_run_chat_http_errors_classify(monkeypatch, status, want_exit):
     assert err and str(status) in err
     fail = runner.failure(usage, err)
     assert fail is not None and fail[0] == want_exit
+
+
+# --- stop_after：到點中斷 ---
+
+def _agent_class(writes: bool):
+    class FakeAgent:
+        def __init__(self, **params):
+            self.params, self.stopped = params, threading.Event()
+
+        def interrupt(self):
+            self.stopped.set()
+
+        def run_conversation(self, user_message):
+            self.params["tool_start_callback"]("c", "web_search", {"query": "x"})
+            self.params["tool_complete_callback"]("c", "web_search", {"query": "x"}, "查到的事")
+            if writes:
+                self.params["stream_delta_callback"]("答案")
+                time.sleep(0.3)
+            else:
+                self.stopped.wait(5)
+            return _fake_res(interrupted=self.stopped.is_set())
+    return FakeAgent
+
+
+@pytest.mark.parametrize("writes", [False, True])
+def test_stop_after_interrupts_unless_writing(hermes_env, monkeypatch, writes):
+    monkeypatch.setattr(hb, "_load", lambda: (_agent_class(writes), object()))
+    usage, error, wall = hb.run("p", tools=["WebSearch"], max_turns=3, token="", tag="ask",
+                                on_message=lambda ev: None, stop_after=0.05)
+    assert error is None and wall < 3
+    assert usage.interrupted is not writes
+    assert usage.tool_results == [{"tool": "WebSearch", "input": {"query": "x"}, "result": "查到的事"}]

@@ -61,7 +61,7 @@ HHMM_RE = re.compile(r"([01]\d|2[0-3]):([0-5]\d)")
 AUTH_EXIT = {5: "auth", 6: "quota"}  # newsletter-write 的 LLM 端點驗證失敗／限速（其他步驟不用 5、6）
 RETRY_AFTER = timedelta(minutes=30)  # 暫時性失敗（網路、來源掛掉）等這麼久重跑一次
 NO_RETRY = {0, daily.EXIT_STOPPED, *AUTH_EXIT}  # 重跑也沒用、或是人要它停的
-ASK_TIMEOUT = 300  # 追問單次執行時限（秒）
+ASK_TIMEOUT = 300  # 追問單次執行時限（秒）；要比 newsletter_ask 的 DEADLINE 長，讓它自己收尾並寫紀錄
 ASK_MAX_BODY = 16384  # POST /ask body 上限（bytes）
 SWITCHES = ("daily", "rounds")  # 執行期可暫停／改時間的排程項目（存 state/schedule.json）
 MAX_ROUNDS = 12  # 白天累積時間點上限
