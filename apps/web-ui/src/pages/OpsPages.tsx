@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import { NavLink, useSearchParams } from 'react-router-dom'
 import { api } from '../api'
 import { EXTERNAL } from '../components/Inline'
-import { Loading, Tabs } from '@ponywen0819/ui-kit'
+import { Button, Loading, Switch, Tabs } from '@ponywen0819/ui-kit'
 import { useDocumentTitle, useFetch } from '../hooks'
 import type { MetricsRun, OpsJob, OpsKind, OpsStatus, RunStep, SourceFile } from '../types'
 
@@ -289,44 +289,36 @@ function ScheduleSwitches({
       <li>
         <div className="ops-switch-row">
           <label className="ops-switch">
-            <input
-              type="checkbox"
-              role="switch"
-              checked={switches.daily}
-              disabled={disabled}
-              onChange={() => onToggle('daily', !switches.daily)}
-            />
+            <Switch checked={switches.daily} disabled={disabled} onChange={(next) => onToggle('daily', next)} />
             <span>每日晨報（{worker.run_at}）</span>
           </label>
           <span className="ops-hint">蒐集 → 寫報告 → 寄信</span>
           {dailyOverridden && <span className="ops-hint">預設 {worker.run_at_default}</span>}
-          <button type="button" className="ops-btn ops-btn-sm" disabled={disabled} onClick={() => openEdit('daily')}>
+          <Button disabled={disabled} onClick={() => openEdit('daily')}>
             修改每日晨報時間
-          </button>
+          </Button>
           {dailyOverridden && (
-            <button
-              type="button"
-              className="ops-btn ops-btn-sm"
+            <Button
               disabled={disabled}
               onClick={() => void onSaveTime({ daily_at: null })}
             >
               每日晨報恢復預設
-            </button>
+            </Button>
           )}
         </div>
         {editing === 'daily' && (
           <div className="ops-time-edit">
             <div className="ops-row">
               <label htmlFor="ops-daily-at">每日晨報時間</label>
-              <input id="ops-daily-at" type="time" value={draft} disabled={disabled} onChange={(ev) => setDraft(ev.target.value)} />
-              <button type="button" className="ops-btn ops-btn-sm ops-primary" disabled={disabled} onClick={() => void submitEdit()}>
+              <input className="ui-input" id="ops-daily-at" type="time" value={draft} disabled={disabled} onChange={(ev) => setDraft(ev.target.value)} />
+              <Button variant="primary" disabled={disabled} onClick={() => void submitEdit()}>
                 儲存
-              </button>
-              <button type="button" className="ops-btn ops-btn-sm" disabled={disabled} onClick={() => setEditing(null)}>
+              </Button>
+              <Button disabled={disabled} onClick={() => setEditing(null)}>
                 取消
-              </button>
+              </Button>
             </div>
-            {draftErr && <p className="ops-msg ops-err">{draftErr}</p>}
+            {draftErr && <p className="ui-msg ui-msg-err">{draftErr}</p>}
             <p className="ops-note">改到今天已過的時間，今天不會補跑。</p>
           </div>
         )}
@@ -334,44 +326,36 @@ function ScheduleSwitches({
       <li>
         <div className="ops-switch-row">
           <label className="ops-switch">
-            <input
-              type="checkbox"
-              role="switch"
-              checked={switches.rounds}
-              disabled={disabled}
-              onChange={() => onToggle('rounds', !switches.rounds)}
-            />
+            <Switch checked={switches.rounds} disabled={disabled} onChange={(next) => onToggle('rounds', next)} />
             <span>白天累積（{roundsText}）</span>
           </label>
           <span className="ops-hint">抓新聞進候選池</span>
           {roundsOverridden && <span className="ops-hint">預設 {worker.rounds_default!.join('、')}</span>}
-          <button type="button" className="ops-btn ops-btn-sm" disabled={disabled} onClick={() => openEdit('rounds')}>
+          <Button disabled={disabled} onClick={() => openEdit('rounds')}>
             修改白天累積時間
-          </button>
+          </Button>
           {roundsOverridden && (
-            <button
-              type="button"
-              className="ops-btn ops-btn-sm"
+            <Button
               disabled={disabled}
               onClick={() => void onSaveTime({ rounds_at: null })}
             >
               白天累積恢復預設
-            </button>
+            </Button>
           )}
         </div>
         {editing === 'rounds' && (
           <div className="ops-time-edit">
             <div className="ops-row">
               <label htmlFor="ops-rounds-at">白天累積時間</label>
-              <input id="ops-rounds-at" type="text" value={draft} disabled={disabled} onChange={(ev) => setDraft(ev.target.value)} />
-              <button type="button" className="ops-btn ops-btn-sm ops-primary" disabled={disabled} onClick={() => void submitEdit()}>
+              <input className="ui-input" id="ops-rounds-at" type="text" value={draft} disabled={disabled} onChange={(ev) => setDraft(ev.target.value)} />
+              <Button variant="primary" disabled={disabled} onClick={() => void submitEdit()}>
                 儲存
-              </button>
-              <button type="button" className="ops-btn ops-btn-sm" disabled={disabled} onClick={() => setEditing(null)}>
+              </Button>
+              <Button disabled={disabled} onClick={() => setEditing(null)}>
                 取消
-              </button>
+              </Button>
             </div>
-            {draftErr && <p className="ops-msg ops-err">{draftErr}</p>}
+            {draftErr && <p className="ui-msg ui-msg-err">{draftErr}</p>}
             <p className="ops-note">改到今天已過的時間，今天不會補跑。</p>
           </div>
         )}
@@ -386,7 +370,7 @@ function OpsPanel() {
   const [sending, setSending] = useState(false)
   const [toggling, setToggling] = useState(false)
   const [message, setMessage] = useState<Message>()
-  if (!status) return error ? <p className="ops-msg ops-err">{error.message}</p> : <Loading />
+  if (!status) return error ? <p className="ui-msg ui-msg-err">{error.message}</p> : <Loading />
 
   const last = status.last_run
   const suggested = last && last.exit_code ? resumeFrom(last.step) : 'collect'
@@ -468,7 +452,7 @@ function OpsPanel() {
         <h2>手動執行</h2>
         <div className="ops-row">
           <label htmlFor="ops-from">從哪一步開始</label>
-          <select id="ops-from" value={from} onChange={(ev) => setChosen(ev.target.value as RunStep)}>
+          <select className="ui-select" id="ops-from" value={from} onChange={(ev) => setChosen(ev.target.value as RunStep)}>
             {STEPS.map((s) => (
               <option key={s} value={s}>
                 {STEP_LABEL[s]}
@@ -476,29 +460,26 @@ function OpsPanel() {
               </option>
             ))}
           </select>
-          <button type="button" className="ops-btn ops-primary" disabled={blocked} onClick={() => void send('run', runConfirm, from)}>
+          <Button variant="primary" disabled={blocked} onClick={() => void send('run', runConfirm, from)}>
             執行每日流程
-          </button>
+          </Button>
         </div>
         <p className="ops-note">
           從中間的步驟開始會沿用今天已有的產出（例如寄信設定修好後從「排版」重寄，不必重寫報告）。選「寄信」會從排版開始，因為寄信需要排版的輸出。
         </p>
         <ul className="ops-jobs">
           <li>
-            <button
-              type="button"
-              className="ops-btn"
+            <Button
               disabled={blocked}
               onClick={() => void send('sources-check', '抓一次所有來源，看哪些來源壞了？（不寫任何檔案，也不用模型）')}
             >
               試抓來源
-            </button>
+            </Button>
             <span>抓一次所有來源，列出抓到幾則與失敗的來源。不寫檔、不用模型，約幾分鐘。</span>
           </li>
           <li>
-            <button
-              type="button"
-              className="ops-btn ops-danger"
+            <Button
+              variant="danger"
               disabled={blocked}
               onClick={() =>
                 void send(
@@ -508,11 +489,11 @@ function OpsPanel() {
               }
             >
               重建知識圖譜
-            </button>
+            </Button>
             <span>清掉知識圖譜，依日期重跑全部的新聞資料。萃取規則改了、或資料庫壞掉時用。很花額度與時間。</span>
           </li>
         </ul>
-        <p className={`ops-msg${message ? ` ops-${message.kind}` : ''}`} role="status">
+        <p className={`ui-msg${message ? ` ui-msg-${message.kind}` : ''}`} role="status">
           {message?.text ?? (error ? `更新狀態失敗：${error.message}` : '')}
         </p>
       </section>
@@ -634,7 +615,7 @@ function MetricsPanel() {
     <>
       <div className="ops-row">
         <label htmlFor="ops-days">期間</label>
-        <select id="ops-days" value={days} onChange={(ev) => setDays(Number(ev.target.value))}>
+        <select className="ui-select" id="ops-days" value={days} onChange={(ev) => setDays(Number(ev.target.value))}>
           {DAYS.map((d) => (
             <option key={d} value={d}>
               最近 {d} 天
@@ -647,7 +628,7 @@ function MetricsPanel() {
         </label>
       </div>
       {error ? (
-        <p className="ops-msg ops-err">{error.message}</p>
+        <p className="ui-msg ui-msg-err">{error.message}</p>
       ) : !data ? (
         <Loading />
       ) : (
@@ -686,7 +667,7 @@ function SourceTable({ source }: { source: SourceFile }) {
     return (
       <section className="ops-source">
         <h3>{source.file}</h3>
-        <p className="ops-msg ops-err">{source.error}</p>
+        <p className="ui-msg ui-msg-err">{source.error}</p>
       </section>
     )
   }
@@ -743,7 +724,7 @@ function SourceTable({ source }: { source: SourceFile }) {
 
 function ConfigPanel() {
   const { data, error } = useFetch(api.ops.config, [])
-  if (error) return <p className="ops-msg ops-err">{error.message}</p>
+  if (error) return <p className="ui-msg ui-msg-err">{error.message}</p>
   if (!data) return <Loading />
   const feeds = data.sources.reduce((n, s) => n + ('feeds' in s ? s.feeds.length : 0), 0)
   return (
@@ -764,7 +745,7 @@ function ConfigPanel() {
       <section className="ops-section" aria-label="主設定">
         <h2>主設定（config.json）</h2>
         {data.config === null ? (
-          <p className="ops-msg ops-err">讀不到 config/config.json，或不是合法的 JSON。</p>
+          <p className="ui-msg ui-msg-err">讀不到 config/config.json，或不是合法的 JSON。</p>
         ) : (
           <details>
             <summary>展開</summary>

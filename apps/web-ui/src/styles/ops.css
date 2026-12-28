@@ -10,8 +10,7 @@
 .ops-ok {
   color: var(--ok);
 }
-.ops-bad,
-.ops-err {
+.ops-bad {
   color: var(--danger);
 }
 .ops-warn {
@@ -32,21 +31,6 @@
 .ops-note.ops-warn {
   color: var(--warn);
 }
-.ops-msg {
-  min-height: 1.5em;
-  margin: 6px 0;
-  font-size: 13px;
-  line-height: 1.5;
-  color: var(--muted);
-  overflow-wrap: anywhere;
-}
-.ops-msg.ops-ok {
-  color: var(--ok);
-}
-.ops-msg.ops-err {
-  color: var(--danger);
-}
-
 /* 一列控制項：放不下就換行，不撐出水平捲軸 */
 .ops-row {
   display: flex;
@@ -55,14 +39,6 @@
   gap: 8px 10px;
   margin: 8px 0;
   font-size: 14px;
-}
-.ops-row select {
-  padding: 6px 8px;
-  border: 1px solid var(--control-border);
-  border-radius: 6px;
-  background: var(--card);
-  color: var(--text);
-  font: inherit;
 }
 .ops-check {
   display: inline-flex;
@@ -90,26 +66,17 @@
   padding: 10px 0;
   border-top: 1px solid var(--rule);
 }
-.ops-switch-row > .ops-btn {
+.ops-switch-row > .ui-btn {
   margin-left: auto;
 }
-.ops-switch-row > .ops-btn + .ops-btn {
+.ops-switch-row > .ui-btn + .ui-btn {
   margin-left: 0;
-}
-.ops-btn-sm {
-  padding: 4px 10px;
-  font-size: 13px;
 }
 .ops-time-edit {
   margin: 6px 0 0 44px;
 }
-.ops-time-edit input {
-  padding: 5px 8px;
-  border: 1px solid var(--control-border);
-  border-radius: 6px;
-  background: var(--card);
-  color: var(--text);
-  font: inherit;
+.ops-time-edit .ui-input {
+  width: auto;
 }
 .ops-switch {
   display: inline-flex;
@@ -117,65 +84,6 @@
   gap: 8px;
   cursor: pointer;
 }
-.ops-switch input[role='switch'] {
-  appearance: none;
-  position: relative;
-  width: 36px;
-  height: 20px;
-  margin: 0;
-  border: 1px solid var(--control-border);
-  border-radius: 999px;
-  background: var(--page);
-  cursor: pointer;
-  flex: none;
-  transition: background-color 0.15s, border-color 0.15s;
-}
-.ops-switch input[role='switch']::after {
-  content: '';
-  position: absolute;
-  top: 2px;
-  left: 2px;
-  width: 14px;
-  height: 14px;
-  border-radius: 50%;
-  background: var(--muted);
-  transition: transform 0.15s, background-color 0.15s;
-}
-.ops-switch input[role='switch']:checked {
-  background: var(--link);
-  border-color: var(--link);
-}
-.ops-switch input[role='switch']:checked::after {
-  transform: translateX(16px);
-  background: var(--on-link);
-}
-.ops-switch input[role='switch']:disabled {
-  cursor: not-allowed;
-  opacity: 0.55;
-}
-
-.ops-btn {
-  padding: 8px 14px;
-  font-size: 14px;
-  border: 1px solid var(--control-border);
-  border-radius: 6px;
-  background: var(--card);
-  color: var(--text);
-  cursor: pointer;
-}
-.ops-btn:disabled {
-  cursor: not-allowed;
-  opacity: 0.55;
-}
-.ops-primary {
-  background: var(--link);
-  border-color: var(--link);
-  color: var(--on-link);
-}
-.ops-danger {
-  color: var(--danger);
-}
-
 .ops-jobs {
   list-style: none;
   margin: 14px 0 0;
@@ -194,7 +102,7 @@
   line-height: 1.5;
   color: var(--muted);
 }
-.ops-jobs .ops-btn {
+.ops-jobs .ui-btn {
   flex: none;
   min-width: 8em;
 }
@@ -240,13 +148,6 @@
 details summary {
   cursor: pointer;
   color: var(--link);
-}
-
-@media (pointer: coarse) {
-  .ops-btn,
-  .ops-row select {
-    min-height: 44px;
-  }
 }
 
 /* 知識圖譜詳情的「確認可信」：按下去是綠色，和「事實有誤」分得出來 */
