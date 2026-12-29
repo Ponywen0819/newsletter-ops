@@ -416,8 +416,11 @@ def _corrections(m: Material, plan: Plan) -> list[str]:
             continue
         day = date.fromisoformat(c["date"])
         verdict = "後來有不同說法" if c.get("status") == "disputed" else "已被撤回或推翻"
+        links = [link("原報導", c["url"])]
+        if c.get("by_url"):
+            links.append(link(outlet({"source": c.get("by_source")}), c["by_url"]))
         today = f"；見今天的〈{m.note(c['by_uid'])['title']}〉" if c.get("by_uid") in {**m.items, **m.near, **m.covers} else ""
-        lines.append(f"- {day.month}/{day.day} 報導的「{clean(c['summary']).rstrip('。')}」，{verdict}{f'：{now}' if now else ''}（{link('原報導', c['url'])}）{today}。")
+        lines.append(f"- {day.month}/{day.day} 報導的「{clean(c['summary']).rstrip('。')}」，{verdict}{f'：{now}' if now else ''}（{'、'.join(links)}）{today}。")
     return ["## 更正", "", *lines, ""] if lines else []
 
 

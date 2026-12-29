@@ -174,9 +174,9 @@ def test_to_hant():
 def test_corrections(root):
     (root / "data" / "kg").mkdir(parents=True)
     (root / "data" / "kg" / f"{STAMP}.json").write_text(json.dumps({"corrections": [
-        {"date": "2025-12-28", "summary": "Acme 收購 Beta。", "url": "https://old", "status": "invalid", "by_uid": B, "evidence": "Beta denied"},
+        {"date": "2025-12-28", "summary": "Acme 收購 Beta。", "url": "https://old", "status": "invalid", "by_uid": B, "by_url": "https://new", "by_source": "NPR", "evidence": "Beta denied"},
         {"date": "2025-12-28", "summary": "看不出改了什麼", "url": "https://old2", "status": "disputed", "by_uid": B}]}), encoding="utf-8")
     select = {**SELECT, "corrections": [{"id": 0, "text": "Beta 否認"}, {"id": 1, "text": ""}]}
     md, _ = compose.compose(root, STAMP, CURATED, {}, fake(write_select=select))
     assert "看不出" not in md
-    assert "- 12/28 報導的「Acme 收購 Beta」，已被撤回或推翻：Beta 否認（[原報導](https://old)）；見今天的〈乙〉。" in md
+    assert "- 12/28 報導的「Acme 收購 Beta」，已被撤回或推翻：Beta 否認（[原報導](https://old)、[NPR](https://new)）；見今天的〈乙〉。" in md

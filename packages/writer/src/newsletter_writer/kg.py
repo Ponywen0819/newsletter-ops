@@ -278,19 +278,20 @@ def background(con: psycopg.Connection, stamp: str, root: Path, flags: dict[str,
                            "related_today": today_links.get(eid, [])})
     corrections = []
     hits = list(con.execute(
-        """SELECT DISTINCT l.dst, l.kind, l.quote, s.uid, d.uid, d.date, d.summary, i.title, i.url, i.source
-           FROM links l JOIN events s ON s.id=l.src JOIN events d ON d.id=l.dst JOIN items i ON i.uid=d.uid
+        """SELECT DISTINCT l.dst, l.kind, l.quote, s.uid, n.url, n.source, d.uid, d.date, d.summary, i.title, i.url, i.source
+           FROM links l JOIN events s ON s.id=l.src JOIN items n ON n.uid=s.uid JOIN events d ON d.id=l.dst JOIN items i ON i.uid=d.uid
            WHERE l.date=%s AND l.kind IN ('contradict', 'retract')""", (stamp,)))
     status = statuses(con, [h[0] for h in hits], flags)
     reported = reported_uids(root, stamp) if hits else set()  # 多數日子沒有矛盾／撤回，不必讀遍舊報告
     seen_corr: set[int] = set()
-    for dst, kind, quote, by_uid, uid, day, summary, title, url, source in hits:
+    for dst, kind, quote, by_uid, by_url, by_source, uid, day, summary, title, url, source in hits:
         if dst in seen_corr:
             continue
         if uid in reported and status[dst] != "active" and flags.get(by_uid) != "wrong":
             seen_corr.add(dst)
             corrections.append({"date": day, "summary": summary, "title": title, "url": url, "source": source,
-                                "status": status[dst], "kind": kind, "by_uid": by_uid, "evidence": quote})
+                                "status": status[dst], "kind": kind, "by_uid": by_uid, "by_url": by_url,
+                                "by_source": by_source, "evidence": quote})
     return {"date": stamp, "note": NOTE, "events": events, "corrections": corrections}
 
 
