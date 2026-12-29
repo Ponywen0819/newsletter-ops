@@ -6,7 +6,7 @@
 !*/*/pyproject.toml
 !*/*/uv.lock
 !*/*/src
-# writer 的 news-digest 規則檔（packages/writer/prompts/，經系統提示注入；取代舊的 .claude/skills）
+# writer 的 news-digest 規則檔（packages/writer/prompts/，經系統提示注入）
 !*/*/prompts
 !apps/web-ui/index.html
 !apps/web-ui/package.json
@@ -15,7 +15,5 @@
 !apps/web-ui/vite.config.ts
 !apps/web-ui/public
 !config
-!.claude
 !docker
 **/__pycache__
-.claude/settings*.json

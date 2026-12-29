@@ -8,7 +8,7 @@ x-app: &app
   init: true
   volumes:
     - newsletter-data:/var/lib/newsletter
-  # 只有 volume、/tmp 與家目錄（claude CLI 的設定與 session 紀錄）可寫；不需要任何 capability
+  # 只有 volume、/tmp 與家目錄可寫；不需要任何 capability
   read_only: true
   tmpfs:
     - /tmp:nosuid,nodev,size=256m

@@ -347,8 +347,8 @@ sudo loginctl enable-linger "$USER"   # 沒登入也持續執行，開機自動�
 - 看 web：`journalctl --user -u newsletter-web -f`；看排程：`journalctl --user -u newsletter-worker -f`（下次執行時間、開始、結束），細節在 `logs/<YYYY-MM>.log`。
 - 手動跑一次：`curl -X POST http://127.0.0.1:8790/run`（會真的呼叫模型，約數分鐘、用掉模型額度）；結果看 `curl -s http://127.0.0.1:8790/status` 的 `last`。
 - 更新（`interests.md`、`config/`、程式等被追蹤的檔案）：
-  `git -C ~/newsletter-ops pull && (cd ~/newsletter-ops && uv sync --locked --project apps/worker && uv sync --locked --project apps/web-server && cd apps/web-ui && npm ci && npm run build) && systemctl --user restart newsletter-web newsletter-worker`。
-  （前端沒變動時，`npm ci && npm run build` 可以省略。）`restart` 會等執行中的每日流程收尾（最多 2 分鐘）。
+  `git -C ~/newsletter-ops pull && (cd ~/newsletter-ops && uv sync --locked --inexact --project apps/worker && uv sync --locked --project apps/web-server && cd apps/web-ui && npm ci && npm run build) && systemctl --user restart newsletter-web newsletter-worker`。
+  （`--inexact` 保留另外裝的 hermes-agent 與 ddgs。前端沒變動時，`npm ci && npm run build` 可以省略。）`restart` 會等執行中的每日流程收尾（最多 2 分鐘）。
 
 **4. 驗收**
 
