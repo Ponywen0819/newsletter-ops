@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""報告資料層：reports/<date>.md → 結構化資料，網頁與 email 共用這一個解析器。
+"""報告資料層：reports/<date>.md → 結構化資料，唯一的解析器。
 
 用法：uv run --project packages/shared newsletter-report-check [YYYY-MM-DD]
 
@@ -11,7 +11,7 @@
 inline：text / strong / link / code 節點。
 
 votable：只有主要新聞（標題段落＋清單）可投票，緊接在 ## 後面的單行清單（「其餘收錄」）不行。
-規則只在這裡，網頁與 email 只讀這個旗標。格式不符時 raise ValueError。
+規則只在這裡，網頁只讀這個旗標。格式不符時 raise ValueError。
 """
 from __future__ import annotations
 

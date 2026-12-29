@@ -1,11 +1,11 @@
 # shared
 
-共用底層，只用標準庫與 `psycopg`（知識圖譜的 Postgres 連線），不依賴其他模組；`llm`、`collect`、`writer`、`notify`、`web-server`、`worker` 都依賴它。專案全貌見[根目錄 README](../../README.md)，已知問題見 [ISSUES.md](ISSUES.md)。
+共用底層，只用標準庫與 `psycopg`（知識圖譜的 Postgres 連線），不依賴其他模組；`llm`、`collect`、`writer`、`web-server`、`worker` 都依賴它。專案全貌見[根目錄 README](../../README.md)，已知問題見 [ISSUES.md](ISSUES.md)。
 
 ```
 src/newsletter_shared/
-  __init__.py            資料根目錄 ROOT（環境變數 NEWSLETTER_ROOT，沒設就是工作目錄）與報告日期 tz()／today()（config.json 的 timezone）；每日流程的四步 PIPELINE_STEPS（worker 與 web-server 共用）；其他模組一律從這裡取
-  report_data.py         報告 Markdown → 結構化資料：報告格式（SKILL.md 規定的子集）唯一的解析與驗證者，網頁與 email 共用
+  __init__.py            資料根目錄 ROOT（環境變數 NEWSLETTER_ROOT，沒設就是工作目錄）與報告日期 tz()／today()（config.json 的 timezone）；每日流程的兩步 PIPELINE_STEPS（worker 與 web-server 共用）；其他模組一律從這裡取
+  report_data.py         報告 Markdown → 結構化資料：報告格式（SKILL.md 規定的子集）唯一的解析與驗證者
                          （newsletter-report-check 用它驗證 reports/<date>.md）；parse_markdown 解析一般 Markdown（追問回答用）
   asks.py                晨報追問紀錄（state/asks.jsonl）：加鎖 append 與依日期讀取
   lock.py                跨程序檔案鎖 locked(path, timeout)：多個服務讀寫同一個檔案時一律從這裡排隊
@@ -53,10 +53,10 @@ npx nx run shared:test   # tests/test_lock.py：排隊、逾時、巢狀、程�
 
 ## 報告格式（`report_data.py`）
 
-報告格式（`SKILL.md` 規定的 Markdown 子集）有改動時**只改 `report_data.py`**：網頁與 email 共用同一個解析器。哪些條目可以投票
+報告格式（`SKILL.md` 規定的 Markdown 子集）有改動時**只改 `report_data.py`**。哪些條目可以投票
 （`list`／`mark` 區塊的 `votable`：主要新聞才有、「其餘收錄」沒有）也在那裡決定，兩邊版型只負責照畫。
 
-解析與 votable 的測試在 `tests/test_report_data.py`；email 輸出的測試見 [notify/README.md](../notify/README.md)。
+解析與 votable 的測試在 `tests/test_report_data.py`。
 
 ## 回饋標記（`feedback.py`）
 
@@ -80,7 +80,7 @@ npx nx run shared:test   # tests/test_lock.py：排隊、逾時、巢狀、程�
 
 `config.json` 設 `"debug": true`（或臨時用 `NEWSLETTER_DEBUG=1 uv run --project packages/collect newsletter-collect ...`），每個階段會寫一行到
 `logs/metrics/<date>.jsonl`：`fetch_source`（每個來源的耗時／則數／錯誤）、`fetch`、`curate`、`search`（用量）、`search_yield`（補到幾則）、`enrich`、`claude`（writer 的用量）、
-`coverage`（報告漏掉幾則、寫進幾則 near_misses）、`render`，最後是 worker 的 `pipeline`（觸發方式、從哪一步開始、總耗時、exit code、失敗的那一步）。
+`coverage`（報告漏掉幾則、寫進幾則 near_misses）、最後是 worker 的 `pipeline`（觸發方式、從哪一步開始、總耗時、exit code、失敗的那一步）。
 在對話裡跑 news-digest 時，`claude` 改由 `uv run --project packages/shared newsletter-metrics claude`（skill 內呼叫）從 Claude Code session 紀錄統計。
 
 ```bash

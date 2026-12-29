@@ -75,7 +75,7 @@ def check_format(root: Path, stamp: str) -> str | None:
 
 def coverage(root: Path, stamp: str) -> tuple[list[str], list[str], list[str]]:
     """(curated 有但報告漏掉的 uid, 報告有但 curated 沒有的 uid, 報告寫進去的 near_misses uid)。
-    漏掉的收不到回饋；只警告，不擋寄信。near_misses 是選用的候選：寫了不算多出來，沒寫也不算漏。"""
+    漏掉的收不到回饋；只警告，不算失敗。near_misses 是選用的候選：寫了不算多出來，沒寫也不算漏。"""
     payload = json.loads((root / "data" / "curated" / f"{stamp}.json").read_text(encoding="utf-8"))
     want = [i["uid"] for i in payload["items"]]
     optional = {i["uid"] for i in payload.get("near_misses", [])}

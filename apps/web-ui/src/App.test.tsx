@@ -321,10 +321,10 @@ describe('版面由路由決定', () => {
     ['/', 'reader'],
     ['/reports', 'reader'],
     ['/reports/2026-09-28', 'reader'],
-    [`/feedback/${UID_A}`, 'single'],
+    ['/stats', 'single'],
     ['/nope', 'single'],
   ])('%s → %s', (path, expected) => {
-    open(path, { 'GET /api/today': never, 'GET /api/reports': never, 'GET /api/reports/2026-09-28': never, [`GET /api/feedback/${UID_A}`]: never })
+    open(path, { 'GET /api/today': never, 'GET /api/reports': never, 'GET /api/reports/2026-09-28': never, 'GET /api/feedback-stats': never })
     expect(layout()).toBe(expected)
   })
 

@@ -3,7 +3,6 @@ import { Route, Routes } from 'react-router-dom'
 import { Layout } from './components/Layout'
 import { Loading } from '@ponywen0819/ui-kit'
 import { useOfflineSync } from './hooks'
-import { FeedbackPage } from './pages/FeedbackPage'
 import { NotFoundPage } from './pages/NotFoundPage'
 import { ReportListPage } from './pages/ReportListPage'
 import { ReportPage } from './pages/ReportPage'
@@ -36,7 +35,6 @@ export function App() {
         <Route path="reports/:date" element={<ReportPage />} />
       </Route>
       <Route element={<Layout variant="single" />}>
-        <Route path="feedback/:uid" element={<FeedbackPage />} />
         <Route path="stats" element={<StatsPage />} />
         <Route path="kg" element={later(<KgIndexPage />)} />
         <Route path="kg/item/:uids" element={later(<KgItemPage />)} />

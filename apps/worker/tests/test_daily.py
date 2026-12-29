@@ -24,13 +24,11 @@ def run(steps):
 
 
 def test_success(run, steps):
-    """參數轉給 collect、render 的 stdout 原封不動餵給 send、各步驟的 stderr 進 log。"""
+    """參數轉給 collect、各步驟的 stderr 進 log。"""
     code, text = run("--lookback", "72", trigger="schedule")
     assert code == 0, text
-    assert (steps / "collect").read_text() == "--lookback 72|"
-    assert (steps / "send").read_text() == '|{"subject": "s"}\n'
-    assert "write stderr" in text and "render stderr" in text and text.rstrip().endswith("完成")
-    assert '"subject"' not in text
+    assert (steps / "collect").read_text() == "--lookback 72"
+    assert "collect stderr" in text and "write stderr" in text and text.rstrip().endswith("完成")
     rec = read_record()
     assert rec is not None and rec["trigger"] == "schedule" and rec["exit_code"] == 0 and rec["finished_at"]
     assert rec["date"] == today() and rec["started_at"] <= rec["finished_at"]
@@ -40,23 +38,22 @@ def test_success(run, steps):
 def test_step_failure(run, steps):
     """後面的不跑、exit code 是該步的、log 一行說明、紀錄記下 exit code；失敗也會放鎖。"""
     code, text = run(fail="write:5")
-    assert code == 5 and ran(steps, "collect") and ran(steps, "write") and not ran(steps, "render") and not ran(steps, "send")
+    assert code == 5 and ran(steps, "collect") and ran(steps, "write")
     assert "失敗，exit 5：newsletter-write" in text and "完成" not in text
     assert read_record()["exit_code"] == 5 and read_record()["trigger"] == "cli" and read_record()["step"] == "write"
     code, _ = run(fail="collect:3")
     assert code == 3 and ran(steps, "collect") and not ran(steps, "write")
-    code, _ = run(fail="render:kill")
+    code, _ = run(fail="write:kill")
     killed = 9 if os.name == "nt" else 128 + 9  # Windows 的 os.kill 是 TerminateProcess，exit code 就是那個數字
-    assert code == killed and ran(steps, "render") and not ran(steps, "send") and read_record()["exit_code"] == killed
-    assert read_record()["step"] == "render"
+    assert code == killed and read_record()["exit_code"] == killed and read_record()["step"] == "write"
 
 
 def test_stop(run, steps):
     """對執行中的子程序送 SIGTERM、後面的不跑；紀錄有 finished_at 與 143。"""
     stop, t0 = threading.Event(), time.monotonic()
     threading.Timer(1, stop.set).start()
-    code, text = run(fail="write:hang", stop=stop)
-    assert code == EXIT_STOPPED and time.monotonic() - t0 < 10 and not ran(steps, "render"), text
+    code, text = run(fail="collect:hang", stop=stop)
+    assert code == EXIT_STOPPED and time.monotonic() - t0 < 10 and not ran(steps, "write"), text
     rec = read_record()
     assert rec["exit_code"] == EXIT_STOPPED and rec["finished_at"]
     code, _ = run(stop=stop)  # 已經要停：一步都不跑
@@ -76,12 +73,10 @@ def test_timeout(run, monkeypatch):
 
 
 def test_resume(run, steps):
-    """前面的不跑；send 失敗要從 render 重來（send 吃 render 的 stdout）。"""
-    code, text = run(start=resume_from("send"))
-    assert code == 0 and not ran(steps, "collect") and not ran(steps, "write") and ran(steps, "render"), text
-    assert (steps / "send").read_text() == '|{"subject": "s"}\n' and "沿用今天的產出，不重跑：newsletter-write" in text
-    code, _ = run(start=resume_from("write"))
-    assert code == 0 and not ran(steps, "collect") and ran(steps, "write")
+    """失敗那步之前的不跑。"""
+    code, text = run(start=resume_from("write"))
+    assert code == 0 and not ran(steps, "collect") and ran(steps, "write"), text
+    assert "沿用今天的產出，不重跑：newsletter-collect" in text
     assert resume_from(None) == resume_from("bogus") == "collect"
 
 

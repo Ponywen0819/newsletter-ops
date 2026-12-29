@@ -48,7 +48,7 @@ services:
     <<: *app
     build: {context: ., target: worker}
     image: localhost/newsletter-ops-worker:test
-    # 不排程、不補跑、不驗認證、不寄提醒與備份；只有 POST /run、/job（沒有登入，區域網路誰都能觸發）
+    # 不排程、不補跑、不驗認證；只有 POST /run、/job（沒有登入，區域網路誰都能觸發）
     ports:
       - "18790:8790"
     stop_grace_period: 2m
@@ -64,13 +64,6 @@ services:
       NEWSLETTER_LLM_API_KEY: ${NEWSLETTER_LLM_API_KEY:-}
       NEWSLETTER_LLM_BASE_URL: ${NEWSLETTER_LLM_BASE_URL:-}
       NEWSLETTER_LLM_MODEL: ${NEWSLETTER_LLM_MODEL:-}
-      # 信預設不寄，寫成 volume 的 logs/outbox/*.eml（npm run devtools -- outbox 取回來看）。
-      # 要真的寄：.env 設 GMAIL_*，並設 NEWSLETTER_MAIL_OUTBOX=（空的）
-      NEWSLETTER_MAIL_OUTBOX: ${NEWSLETTER_MAIL_OUTBOX-logs/outbox}
-      GMAIL_USER: ${GMAIL_USER:-}
-      GMAIL_APP_PASSWORD: ${GMAIL_APP_PASSWORD:-}
-      NEWSLETTER_MAIL_TO: ${NEWSLETTER_MAIL_TO:-${GMAIL_USER:-}}
-      NEWSLETTER_BASE_URL: ${NEWSLETTER_BASE_URL:-}
 
 volumes:
   newsletter-data:

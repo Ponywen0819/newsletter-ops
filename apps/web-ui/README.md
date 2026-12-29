@@ -4,7 +4,7 @@
 晨報是 shared 的 `report_data.py` 解析出的結構（標題、段落、巢狀清單、每則的 mark、資料來源），前端依結構排版。
 版面是自適應的（手機單欄、筆電左側欄＋內文；手機的晨報在今日頭條下面有收合的「本期目錄」，點一則就跳過去）。
 通用的外框、設計 token 與元件（`AppShell`、`ReaderShell`、目錄、主題切換、錯誤邊界、按鈕與列表樣式）來自 [`@ponywen0819/ui-kit`](https://github.com/Ponywen0819/ui-kit)，其他專案也用同一套；這裡的 `src/styles/` 只有晨報、知識圖譜、維運等頁面自己的樣式，依 `main.tsx` 的 import 順序疊在 ui-kit 上面。升級 ui-kit 時改 `package.json` 裡 release tarball 的網址（版本號兩處）再 `npm install`。筆電版面由路由決定、不看內容：`/`、`/reports`、`/reports/<date>` 是左側欄＋內文（頁面用 `ReaderShell`，載入中與出錯也一樣，站內切換外框才不會跳），
-`/feedback`、`/stats`、知識圖譜、維運、找不到頁面維持單欄卡片（`App.tsx` 的兩組 layout route）；email 吃同一份結構，由 notify 的 `render_email.py` 排成 inline-CSS HTML，兩邊版型各自維護。
+`/stats`、知識圖譜、維運、找不到頁面維持單欄卡片（`App.tsx` 的兩組 layout route）。
 
 ```bash
 cd apps/web-ui
@@ -15,7 +15,7 @@ npm test             # Vitest + Testing Library：元件與路由
 npm run typecheck
 ```
 
-- 路由：`/` 當日、`/reports` 歷史（`?q=` 是全文搜尋，左欄有搜尋框；搜尋不進離線副本，離線時會失敗）、`/reports/<date>` 單日、`/stats` 回饋統計（從主選單連過去）、`/kg`、`/kg/item/<uid>[,<uid>…]`、`/kg/entity/<key>` 知識圖譜（見下面「知識圖譜」）、`/feedback/<uid>?v=…` email 連結的確認頁、`/ops`、`/ops/metrics`、`/ops/config` 維運（正式區只能從入口閘門的區網入口 8788 開，見 [web-server/README.md](../web-server/README.md)「安全邊界」）。後端對這幾條回 `index.html`，
+- 路由：`/` 當日、`/reports` 歷史（`?q=` 是全文搜尋，左欄有搜尋框；搜尋不進離線副本，離線時會失敗）、`/reports/<date>` 單日、`/stats` 回饋統計（從主選單連過去）、`/kg`、`/kg/item/<uid>[,<uid>…]`、`/kg/entity/<key>` 知識圖譜（見下面「知識圖譜」）、`/ops`、`/ops/metrics`、`/ops/config` 維運（正式區只能從入口閘門的區網入口 8788 開，見 [web-server/README.md](../web-server/README.md)「安全邊界」）。後端對這幾條回 `index.html`，
   其他不認得的路徑回 404 的 `index.html`（前端畫「找不到頁面」）。新增前端路由時，`apps/web-server/src/newsletter_web_server/server.py` 的 `SPA_ROUTES` 要同步。API 清單見 [web-server/README.md](../web-server/README.md)。
 - 鍵盤：每頁第一個 Tab 是「跳到主要內容」（跳過頁首與筆電的目錄，只移焦點、不改網址）；焦點外框全站一致（ui-kit 的 `:focus-visible`）。晨報頁 `j`／`k` 跳到下一則／上一則（≥1100px，有左側目錄時）；`[`／`]` 換到前一份／下一份（內文最後也有連結）。輸入框裡、帶修飾鍵時不攔截。
 - LLM 端點健康（`src/authHealth.tsx`）：`AuthHealthProvider` 在載入時與每次回到前景問一次 `GET /api/auth-health`（worker 每天探測一次，不輪詢）；
@@ -53,7 +53,7 @@ npm run typecheck
 - **事實有誤／確認可信**（`src/components/FactFlagButton.tsx`）：晨報裡和有用／沒用同一排，只有「事實有誤」；知識圖譜的事件詳情兩個都有。送 `POST /api/kg-flag`。**不排隊**：離線或連不上時直接顯示做不到，不改畫面。狀態來自 payload 的 `flags`（舊的離線副本沒有，當作沒標）。
 - **離線時的標記**（`src/feedbackQueue.ts`）：離線或連不上時按「有用／沒用」不送出，先排進 `localStorage` 的 `feedback-queue`（`{uid: {mark, before, at, tries}}`，`before` 是第一次按下前畫面上的標記），
   畫面立刻更新、按鈕旁標「待同步」，本機副本（today、單日晨報）的 `marks` 也一起改寫（保留 `ETag`），離線重開仍看得到。同一則只留最後一次；改回 `before` 就整筆拿掉。
-  App 啟動與恢復連線時先補送、再同步副本。補送每一筆前先 `GET /api/feedback/<uid>`：伺服器的標記還是 `before` 才送；不是（離線期間在 email 連結等別處改過）就以伺服器為準、丟掉這筆，
+  App 啟動與恢復連線時先補送、再同步副本。補送每一筆前先 `GET /api/feedback/<uid>`：伺服器的標記還是 `before` 才送；不是（離線期間在別台裝置改過）就以伺服器為準、丟掉這筆，
   標頭下方提示「N 則標記在其他地方已經改過」。連不上或登入逾時整個佇列保留；4xx 丟掉並提示；5xx、網路錯誤或回應不是標記（被導到登入頁）保留重試，同一筆第 5 次還失敗就放棄並提示。
   登入逾時時按按鈕照舊顯示「儲存失敗」（要先重新登入）；線上時照舊直接送出。不用 Background Sync API（iOS 不支援）。
 - **連線偵測**（`GET /api/heartbeat`，`src/connectivity.ts`）：回 `200 {"ok": true}`、`Cache-Control: no-store`，不讀檔、不寫入。前端用它判斷四種狀態，橫幅與資料請求都看同一份結果：

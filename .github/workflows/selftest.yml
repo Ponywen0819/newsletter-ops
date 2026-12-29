@@ -70,8 +70,6 @@ jobs:
       # compose 檔的語法與變數展開；值是假的，只為了讓必填變數不報錯
       - run: docker compose config -q && docker compose -f docker-compose.test.yml config -q
         env:
-          GMAIL_USER: a
-          GMAIL_APP_PASSWORD: b
           NEWSLETTER_DATABASE_URL: postgresql://x@db/personal
           NEWSLETTER_LLM_API_KEY: dummy
       - name: Stop test Postgres

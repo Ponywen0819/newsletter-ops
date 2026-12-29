@@ -324,7 +324,7 @@ class Reports:
             return {}
 
     def feedback_target(self, uid: str) -> dict:
-        """email 連結的確認頁要顯示的資料。任何一份報告裡都沒有這個 uid ＝ NotFound。"""
+        """一則新聞目前的標記（前端補送離線回饋前比對用）。任何一份報告裡都沒有這個 uid ＝ NotFound。"""
         date = self._find_report(uid) if UID_RE.fullmatch(uid) else None
         if date is None:
             raise NotFound(uid)

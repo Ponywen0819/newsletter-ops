@@ -117,7 +117,7 @@ export function StatsPage() {
           共 {data.total} 則有標記（每則只算最後一次，取消的不算）。收錄很多卻少有「有用」的關鍵字可以降權，常拿到「有用」卻不在 boost 清單的可以加進去。
         </p>
       ) : (
-        <p className="stats-note">還沒有任何回饋。在晨報或 email 裡按「有用／沒用」之後，這裡會列出統計。</p>
+        <p className="stats-note">還沒有任何回饋。在晨報裡按「有用／沒用」之後，這裡會列出統計。</p>
       )}
       <DriftSection drift={data.drift} />
       <SourceHealthSection rows={data.source_health} />

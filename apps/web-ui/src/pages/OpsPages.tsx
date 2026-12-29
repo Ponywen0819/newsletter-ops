@@ -6,8 +6,9 @@ import { Button, Loading, Switch, Tabs } from '@ponywen0819/ui-kit'
 import { useDocumentTitle, useFetch } from '../hooks'
 import type { MetricsRun, OpsJob, OpsKind, OpsStatus, RunStep, SourceFile } from '../types'
 
-const STEPS: RunStep[] = ['collect', 'write', 'render', 'send']
-const STEP_LABEL: Record<RunStep, string> = { collect: '蒐集新聞', write: '撰寫報告', render: '排版', send: '寄信' }
+const STEPS: RunStep[] = ['collect', 'write']
+// render、send 是還會寄信的舊版留下的紀錄
+const STEP_LABEL: Record<string, string> = { collect: '蒐集新聞', write: '撰寫報告', render: '排版', send: '寄信' }
 const KIND_LABEL: Record<OpsKind, string> = {
   run: '每日流程',
   'kg-rebuild': '重建知識圖譜',
@@ -22,7 +23,6 @@ const TRIGGER_LABEL: Record<string, string> = {
   manual: '手動',
   cli: '指令列',
 }
-// 與 apps/worker 的 EXIT_HINT 同義
 const EXIT_HINT: Record<number, string> = {
   2: '環境問題（hermes-agent 沒裝或端點沒設定）',
   5: 'LLM 端點驗證失敗：檢查 NEWSLETTER_LLM_API_KEY 與端點設定（見 deploy/newsletter.env.example）',
@@ -43,10 +43,10 @@ const when = (iso: string | null | undefined) => {
 /** 起訖時間；同一天的話結束只寫時間 */
 const span = (from: string | null | undefined, to: string) =>
   from && day(new Date(from)) === day(new Date(to)) ? `${when(from)} → ${clock(new Date(to))}` : `${when(from)} → ${when(to)}`
-const stepLabel = (step: string | null | undefined) => (step && step in STEP_LABEL ? STEP_LABEL[step as RunStep] : step || '?')
-/** 重跑從失敗的那步開始；寄信需要排版的輸出，所以從排版（同 worker 的 resume_from） */
+const stepLabel = (step: string | null | undefined) => (step ? (STEP_LABEL[step] ?? step) : '?')
+/** 重跑從失敗的那步開始（同 worker 的 resume_from） */
 const resumeFrom = (step: string | null | undefined): RunStep =>
-  step === 'send' ? 'render' : STEPS.includes(step as RunStep) ? (step as RunStep) : 'collect'
+  STEPS.includes(step as RunStep) ? (step as RunStep) : 'collect'
 
 function exitText(code: number | null | undefined, step?: string | null): string {
   if (code === null || code === undefined) return '還在跑'
@@ -292,7 +292,7 @@ function ScheduleSwitches({
             <Switch checked={switches.daily} disabled={disabled} onChange={(next) => onToggle('daily', next)} />
             <span>每日晨報（{worker.run_at}）</span>
           </label>
-          <span className="ops-hint">蒐集 → 寫報告 → 寄信</span>
+          <span className="ops-hint">蒐集 → 寫報告</span>
           {dailyOverridden && <span className="ops-hint">預設 {worker.run_at_default}</span>}
           <Button disabled={disabled} onClick={() => openEdit('daily')}>
             修改每日晨報時間
@@ -425,10 +425,7 @@ function OpsPanel() {
     }
   }
 
-  const runConfirm =
-    from === 'collect' || from === 'write'
-      ? `立刻跑每日流程（從「${STEP_LABEL[from]}」開始）？會用到本地模型，完成後寄出 email。`
-      : `立刻從「${STEP_LABEL[from]}」開始，用今天已經寫好的報告重新排版並寄出 email？`
+  const runConfirm = `立刻跑每日流程（從「${STEP_LABEL[from]}」開始）？會用到本地模型。`
 
   return (
     <>
@@ -465,7 +462,7 @@ function OpsPanel() {
           </Button>
         </div>
         <p className="ops-note">
-          從中間的步驟開始會沿用今天已有的產出（例如寄信設定修好後從「排版」重寄，不必重寫報告）。選「寄信」會從排版開始，因為寄信需要排版的輸出。
+          選「撰寫報告」會沿用今天已經抓好的新聞，只重寫報告。
         </p>
         <ul className="ops-jobs">
           <li>

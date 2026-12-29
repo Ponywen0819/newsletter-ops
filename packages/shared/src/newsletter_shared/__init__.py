@@ -8,7 +8,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 ROOT = Path(os.environ.get("NEWSLETTER_ROOT") or Path.cwd()).resolve()
 DEFAULT_TZ = "Asia/Taipei"
-PIPELINE_STEPS = ("collect", "write", "render", "send")
+PIPELINE_STEPS = ("collect", "write")
 
 
 def tz(root: Path = ROOT) -> ZoneInfo:
