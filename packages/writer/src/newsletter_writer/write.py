@@ -25,6 +25,9 @@ from newsletter_shared.report_data import parse_report, uids_of
 from newsletter_writer import compose, kg, notes, stories
 
 
+NOTES_UNTIL, KG_UNTIL, WRITE_UNTIL = 25 * 60, 35 * 60, 55 * 60  # 從開始算的秒數；worker 給整步 60 分鐘
+
+
 class BadFormat(Exception):
     pass
 
@@ -65,7 +68,9 @@ def check_grounding(root: Path, stamp: str) -> dict:
     """報告的 uid、外連網址與關鍵數字是不是都在當日素材裡。"""
     curated = json.loads((root / "data" / "curated" / f"{stamp}.json").read_text(encoding="utf-8"))
     kg_path = root / "data" / "kg" / f"{stamp}.json"
-    background = json.loads(kg_path.read_text(encoding="utf-8")) if kg_path.is_file() else None
+    background = json.loads(kg_path.read_text(encoding="utf-8")) if kg_path.is_file() else {}
+    past = [p for g in compose.side_file(root, "stories", stamp, "stories") or [] for p in g.get("past") or []]
+    background["events"] = [*(background.get("events") or []), *past]
     return grounding.check_report((root / "reports" / f"{stamp}.md").read_text(encoding="utf-8"), curated, background)
 
 
@@ -95,29 +100,34 @@ def _log_coverage(root: Path, stamp: str) -> None:
 
 
 def write(root: Path, stamp: str, token: str) -> None:
-    """產生報告檔。模型失敗拋 LLMError 或 ValueError；格式不符拋 ValueError，舊檔不動。"""
+    """產生報告檔。模型失敗拋 LLMError 或 ValueError、格式不符拋 BadFormat，舊檔不動；
+    專題全部寫失敗時先留下只有「其餘收錄」的報告，再拋 LLMError 讓排程重跑。"""
+    start = time.monotonic()
     curated = json.loads((root / "data" / "curated" / f"{stamp}.json").read_text(encoding="utf-8"))
-    rows = notes.read(root, stamp, [*kg.items_of(curated), *(curated.get("near_misses") or [])], kg.model_ask(token))
+    rows = notes.read(root, stamp, [*kg.items_of(curated), *(curated.get("near_misses") or [])], kg.model_ask(token, start + NOTES_UNTIL))
     if missing := sum(i["uid"] not in rows for i in curated["items"]):
         print(f"[notes] ! {missing} 則沒有筆記，改用摘要", file=sys.stderr)
-    kg.prepare(stamp, token)
+    kg.prepare(stamp, token, root, kg.model_ask(token, start + KG_UNTIL), rows)
     stories.prepare(stamp, root)
     meter = Meter()
 
     def ask(prompt: str, stage: str) -> dict:
-        return runner.ask_json(prompt, token=token, stage=stage, tag="writer", on_usage=meter.add, **notes.LIMITS)
+        return runner.ask_json(prompt, token=token, stage=stage, tag="writer", on_usage=meter.add,
+                               **notes.limits(start + WRITE_UNTIL))
 
     try:
-        report = compose.compose(root, stamp, curated, rows, ask)
+        report, complete = compose.compose(root, stamp, curated, rows, ask)
     except Exception:
         meter.record("agent_failed")
         raise
-    meter.record("ok")
+    meter.record("ok" if complete else "agent_failed")
     try:
         parse_report(report)
     except ValueError as exc:
         raise BadFormat(f"{stamp}.md 格式不符：{exc}") from exc
     atomic.write_text(root / "reports" / f"{stamp}.md", report)
+    if not complete:
+        raise runner.LLMError(1, "專題全部寫失敗，報告只有其餘收錄")
 
 
 def main(argv: list[str] | None = None) -> int:

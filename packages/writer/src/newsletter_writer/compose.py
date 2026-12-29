@@ -29,6 +29,8 @@ _REF = r"\[#\d+\]"
 _REFS = rf"{_REF}(?:[、,，\s]*{_REF})*"
 REFS = re.compile(rf"\s*(?:[（(]\s*({_REFS})\s*[)）]|({_REFS}))")
 LATE_REFS = re.compile(rf"([。！？])\s*({_REFS})")  # 出處寫在句號後面的，移到前面
+ADDRESS = re.compile(r"你|讀者|本專題|該專題|\btext\b|截斷")  # 對讀者說話、講到材料本身
+QUOTED = re.compile(r"「[^」]*」")
 LINK = re.compile(r"\[([^\]]*)\]\([^)]*\)")
 URL = re.compile(r"https?://[^\s）)」]+")
 
@@ -52,7 +54,7 @@ class Material:
         item, note = self.get(uid), self.notes.get(uid) or {}
         summary = str(item.get("summary") or "")
         points = [p for p in note.get("points") or [] if isinstance(p, str)]
-        return {"title": clean(note.get("title")) or item.get("title", ""), "line": clean(note.get("line")) or clean(summary)[:80],
+        return {"title": clean(note.get("title")) or item.get("title", ""), "line": clean(note.get("line")) or clean((points or [summary])[0])[:100],
                 "points": points or [summary], "org": clean(note.get("org")), "suspicious": note.get("suspicious") is True}
 
 
@@ -62,7 +64,7 @@ class Special:
     uids: list[str]            # 收錄與候補：要寫 mark 的
     coverage: list[str]
     angle: str
-    links: dict[int, str] = field(default_factory=dict)  # 另一篇在 plan.specials 的位置 → 關聯
+    links: dict[int | str, str] = field(default_factory=dict)  # 另一篇在 plan.specials 的位置，或「其餘收錄」的 uid → 關聯
     body: dict | None = None
 
 
@@ -77,7 +79,7 @@ class Plan:
 def clean(text: object) -> str:
     """模型給的文字收成一行繁體字，去掉註解、連結與網址：報告裡的連結只能由程式放。"""
     s = LINK.sub(r"\1", to_hant(str(text or "")))
-    return " ".join(URL.sub("", re.sub(r"<!--|-->", "", s)).split())
+    return re.sub(r"(?<=「) | (?=」)", "", " ".join(URL.sub("", re.sub(r"<!--|-->", "", s)).split()))
 
 
 def is_paper(item: dict) -> bool:
@@ -97,7 +99,7 @@ def link(label: str, url: str) -> str:
     return f"[{unbracket(label)}]({url})"
 
 
-def _side_file(root: Path, folder: str, stamp: str, key: str) -> list | None:
+def side_file(root: Path, folder: str, stamp: str, key: str) -> list | None:
     """data/<folder>/<date>.json 的 key；那一步失敗就沒有這個檔。"""
     try:
         return json.loads((root / "data" / folder / f"{stamp}.json").read_text(encoding="utf-8"))[key]
@@ -109,13 +111,13 @@ def load(root: Path, stamp: str, curated: dict, notes: dict[str, dict]) -> Mater
     items = {i["uid"]: i for i in curated["items"]}
     covers = {c["uid"]: c for s in curated.get("stories") or [] for c in s.get("coverage") or []}
     # 知識圖譜併過、帶前因的分組；沒有就用 collect 的
-    groups = _side_file(root, "stories", stamp, "stories") or curated.get("stories") or []
+    groups = side_file(root, "stories", stamp, "stories") or curated.get("stories") or []
     try:
         interests = (root / "config" / "interests.md").read_text(encoding="utf-8")
     except OSError:
         interests = ""
     return Material(
-        stamp=stamp, curated=curated, corrections=_side_file(root, "kg", stamp, "corrections") or [], items=items,
+        stamp=stamp, curated=curated, corrections=side_file(root, "kg", stamp, "corrections") or [], items=items,
         near={i["uid"]: i for i in curated.get("near_misses") or []},
         covers={u: c for u, c in covers.items() if u not in items}, notes=notes, interests=interests,
         groups=[{"uids": [u for u in g.get("uids") or [] if u in items],
@@ -174,7 +176,7 @@ def _select_payload(m: Material) -> dict:
     }
 
 
-def _plan(m: Material, reply: dict) -> Plan:
+def _plan(m: Material, reply: dict) -> tuple[Plan, str | None]:
     head = reply["headline"]
     headline = {"uid": head["uid"], "text": clean(head["text"]).rstrip("。"), "subject": clean(head["subject"])}
     m.get(headline["uid"])  # 不認得的 uid 就是 KeyError
@@ -193,12 +195,24 @@ def _plan(m: Material, reply: dict) -> Plan:
         specials.append(Special(unbracket(clean(s["title"])), uids, [u for u in listed if u in m.covers],
                                 clean(s.get("angle"))))
     for ln in reply.get("links") or []:
-        a, b, why = position.get(ln.get("a")), position.get(ln.get("b")), clean(ln.get("why"))
-        if a is not None and b is not None and a != b and why:
+        a, b, why = position.get(ln.get("a")), ln.get("b"), clean(ln.get("why"))
+        if a is None or not why:
+            continue
+        if isinstance(b, str) and b in m.items and b not in used:
+            specials[a].links[b] = why
+        elif (b := position.get(b)) is not None and a != b:
             specials[a].links[b] = specials[b].links[a] = why
     papers = [u for u in dict.fromkeys(reply.get("papers") or []) if u in m.items and is_paper(m.items[u])]
     extras = [u for u in dict.fromkeys(reply.get("extras") or []) if u in m.near and u not in used]
-    return Plan(headline, specials, papers[:MAX_PAPERS], extras)
+    lead = next((s for s in specials if headline["uid"] in s.uids), None)
+    lost = grounding.missing_numbers(headline["text"], _texts(m, [*lead.uids, *lead.coverage] if lead else [headline["uid"]]))
+    for s in specials:
+        lost += grounding.missing_numbers(s.title, _texts(m, [*s.uids, *s.coverage]))
+    return Plan(headline, specials, papers[:MAX_PAPERS], extras), f"頭條或標題的數字和原文對不上：{'、'.join(lost)}" if lost else None
+
+
+def _texts(m: Material, uids: list[str]) -> list[dict]:
+    return [m.get(u) for u in uids]
 
 
 # ---- 專題 ----
@@ -215,19 +229,32 @@ def _sources(m: Material, special: Special, plan: Plan) -> tuple[dict, list[dict
                 "published": item.get("published", ""), "partial": bool(item.get("fulltext_note")),
                 "text": item.get("fulltext") or item.get("summary") or ""} for u in (*special.uids, *special.coverage)]
     mine = set(special.uids) | set(special.coverage)
-    seen: set[str] = set()
-    past = []
+    seen: dict[str, int] = {}  # 同一篇報導可以有好幾個事件：共用編號，各自的說法與狀態都留著
+    before, today = [], []
     for p in sorted((p for g in m.groups if mine & {*g["uids"], *g["coverage"]} for p in g["past"]),
                     key=lambda p: p.get("date", "")):
-        if p.get("url") and p["url"] not in seen:
-            seen.add(p["url"])
-            past.append({"n": number(p), "source": outlet(p), "date": p.get("date"), "summary": p.get("summary"),
-                         "kind": p.get("kind"), "status": p.get("status"), "outlets": p.get("sources")})
-    related = [{"id": i, "title": plan.specials[i].title, "why": why,
+        if not p.get("url"):
+            continue
+        if p["url"] not in seen:
+            seen[p["url"]] = number(p)
+        else:
+            refs[seen[p["url"]] - 1] = {**(old := refs[seen[p["url"]] - 1]), "summary": f"{old.get('summary')} {p.get('summary')}"}
+        row = {"n": seen[p["url"]], "source": outlet(p), "date": p.get("date"), "summary": p.get("summary"),
+               "kind": p.get("kind"), "status": p.get("status"), "outlets": p.get("sources")}
+        (before if (p.get("date") or "") < m.stamp else today).append(row)
+    related = [{"id": i, "title": _title(m, plan, i), "why": why,
                 "sources": [{"n": number(m.get(u)), "source": outlet(m.get(u)), "points": m.note(u)["points"]}
-                            for u in plan.specials[i].uids]} for i, why in special.links.items()]
-    return {"interests": m.interests, "title": special.title, "angle": special.angle,
-            "sources": sources, "past": past, "related": related}, refs
+                            for u in _uids(plan, i)]} for i, why in special.links.items()]
+    return {"interests": m.interests, "title": special.title, "angle": special.angle, "headline": plan.headline["uid"] in special.uids,
+            "sources": sources, "also_today": today, "past": before, "related": related}, refs
+
+
+def _uids(plan: Plan, i: int | str) -> list[str]:
+    return [i] if isinstance(i, str) else plan.specials[i].uids
+
+
+def _title(m: Material, plan: Plan, i: int | str) -> str:
+    return m.note(i)["title"] if isinstance(i, str) else plan.specials[i].title
 
 
 def sentence(text: str) -> str:
@@ -242,29 +269,58 @@ def cite(text: str, refs: list[dict]) -> str:
             if 0 < int(n) <= len(refs) and refs[int(n) - 1].get("url"):
                 found.setdefault(refs[int(n) - 1]["url"], outlet(refs[int(n) - 1]))
         return f"（{'、'.join(link(name, url) for url, name in found.items())}）" if found else ""
-    return REFS.sub(sub, LATE_REFS.sub(r"\2\1", text))
+    return re.sub(r"(?<=[。！？；]) ", "", REFS.sub(sub, LATE_REFS.sub(r"\2\1", text)))
+
+
+def _cited(text: str, refs: list[dict]) -> list[dict]:
+    return [refs[int(n) - 1] for n in re.findall(r"\[#(\d+)\]", text) if 0 < int(n) <= len(refs)]
+
+
+def _addressed(text: str) -> bool:
+    return bool(ADDRESS.search(QUOTED.sub("", text)))
+
+
+def _unsourced(text: str, corpus: list[dict]) -> list[str]:
+    return grounding.missing_numbers(re.sub(_REF, "", text), corpus)
+
+
+def _bullet_problems(bullets: list[tuple[str, str]], refs: list[dict]) -> list[str]:
+    problems = []
+    if long := [label for label, t in bullets if len(re.sub(_REF, "", t)) > MAX_BULLET]:
+        problems.append(f"這幾個 bullet 太長，刪到 120 字內：{'、'.join(long)}")
+    if bare := [label for label, t in bullets if not _cited(t, refs)]:
+        problems.append(f"這幾個 bullet 沒有出處，或編號不存在：{'、'.join(bare)}")
+    if lost := [n for _, t in bullets if (cited := _cited(t, refs)) for n in _unsourced(t, cited)]:
+        problems.append(f"這些數字在該句標的出處裡找不到，數字錯了就改、出處標錯就換：{'、'.join(lost[:5])}")
+    if len({label for label, _ in bullets}) < len(bullets):
+        problems.append("小標重複，合併或換一個")
+    return problems
 
 
 def write_special(m: Material, plan: Plan, special: Special, ask: Ask) -> dict:
     payload, refs = _sources(m, special, plan)
-    corpus = [*refs, *({"summary": " ".join(m.note(u)["points"])} for i in special.links for u in plan.specials[i].uids)]
+
+    def usable(text: str) -> bool:
+        """有出處、數字都找得到；兩次都做不到的句子就不寫。"""
+        return bool(_cited(text, refs)) and not _unsourced(text, refs)
 
     def accept(reply: dict) -> tuple[dict, str | None]:
-        intro = clean(reply["intro"])
+        intro, title, head = clean(reply["intro"]), unbracket(clean(reply.get("title"))), clean(reply.get("headline"))
         bullets = [(clean(b["label"]).rstrip("：:"), clean(b["text"])) for b in reply["bullets"] if clean(b.get("text"))]
-        relations = {r["id"]: clean(r["text"]) for r in reply.get("relations") or [] if r.get("id") in special.links}
-        if not intro or len(bullets) < 2:
-            raise ValueError("缺導言，或重點不到兩個")
-        text = " ".join([intro, *(t for _, t in bullets), *relations.values()])
-        problems = []
-        if long := [label for label, t in bullets if len(re.sub(_REF, "", t)) > MAX_BULLET]:
-            problems.append(f"這幾個 bullet 太長，刪到 120 字內：{'、'.join(long)}")
-        if bare := [label for label, t in bullets if not re.search(_REF, t)]:
-            problems.append(f"這幾個 bullet 沒有出處：{'、'.join(bare)}")
-        if lost := grounding.missing_numbers(re.sub(_REF, "", text), corpus):
-            problems.append(f"這些數字在材料裡找不到：{'、'.join(lost[:5])}")
-        return ({"intro": cite(intro, []), "bullets": [(label, sentence(cite(t, refs))) for label, t in bullets],
-                 "relations": {i: cite(t, refs) for i, t in relations.items() if t}}, "；".join(problems) or None)
+        relations = {r["id"]: clean(r.get("text")) for r in reply.get("relations") or [] if r.get("id") in special.links}
+        everything = " ".join([title, intro, head, *(t for _, t in bullets), *relations.values()])
+        problems = _bullet_problems(bullets, refs)
+        if lost := _unsourced(" ".join([title, intro, head, *relations.values()]), refs):
+            problems.append(f"標題、導言、頭條或關聯的這些數字在材料裡找不到：{'、'.join(lost[:5])}")
+        if _addressed(everything):
+            problems.append("不要對讀者說話，也不要提到材料或專題本身")
+        kept = [(label, sentence(cite(t, refs))) for label, t in bullets if usable(t)]
+        if not intro or _unsourced(intro, refs) or len(kept) < 2:
+            raise ValueError("；".join(problems) or "缺導言，或重點不到兩個")
+        return ({"title": title if title and not _unsourced(title, refs) else special.title, "intro": cite(intro, []), "bullets": kept,
+                 "headline": cite(head, refs).rstrip("。") if payload["headline"] and usable(head) else "",
+                 # 空字串＝讀完原文覺得沒有具體關聯，兩邊都不寫
+                 "relations": {i: cite(t, refs) for i, t in relations.items() if not t or usable(t)}}, "；".join(problems) or None)
 
     return _retry(ask, _prompt("story.md", payload), "write_story", accept)
 
@@ -278,9 +334,13 @@ def write_paper(m: Material, uid: str, ask: Ask) -> dict:
         row = {k: clean(reply.get(k)) for k in ("problem", "method", "result", "why", "org")}
         if not row["problem"] or not row["method"]:
             raise ValueError("缺 problem 或 method")
-        text = " ".join(row.values())
-        lost = grounding.missing_numbers(text, [item])
-        return row, f"這些數字在原文裡找不到：{'、'.join(lost[:5])}" if lost else None
+        problems = []
+        if lost := grounding.missing_numbers(" ".join(row.values()), [item]):
+            problems.append(f"這些數字在原文裡找不到：{'、'.join(lost[:5])}")
+        if _addressed(" ".join(row.values())):
+            problems.append("不要對讀者說話，也不要提到材料本身；原文沒寫的那一欄留空字串")
+        row.update({k: "" for k in ("result", "why") if grounding.missing_numbers(row[k], [item])})
+        return row, "；".join(problems) or None
 
     return _retry(ask, _prompt("paper.md", payload), "write_paper", accept)
 
@@ -312,13 +372,21 @@ def _corrections(m: Material) -> list[str]:
     return ["## 更正", "", *lines, ""] if lines else []
 
 
-def _special(special: Special, titles: dict[int, str], url: str) -> list[str]:
+def _special(m: Material, plan: Plan, index: int, listed: set[str]) -> list[str]:
+    """listed：「其餘收錄」裡的 uid。"""
+    special = plan.specials[index]
     body = special.body
-    out = [f"**{link(special.title, url)}**", "", body["intro"], ""]
+    out = [f"**{link(body['title'], m.get(special.uids[0])['url'])}**", "", body["intro"], ""]
     out += [f"- {label}：{text}" for label, text in body["bullets"]]
     for i, why in special.links.items():
-        if i in titles:  # 另一篇沒寫出來就不提
-            out.append(f"- 關聯：{(body['relations'].get(i) or why).rstrip('。')}（見〈{titles[i]}〉）。")
+        text = body["relations"].get(i, why)
+        if isinstance(i, str):
+            where = f"見其餘收錄的〈{m.note(i)['title']}〉" if i in listed else ""
+        else:  # 另一篇沒寫出來，或那邊讀完覺得沒有關聯，就不提
+            other = plan.specials[i].body
+            where = f"見〈{other['title']}〉" if other and other["relations"].get(index) != "" else ""
+        if text and where:
+            out.append(f"- 關聯：{text.rstrip('。')}（{where}）。")
     return [*out, *_marks(special.uids), ""]
 
 
@@ -363,24 +431,28 @@ def _remarks(m: Material, failed: list[str]) -> list[str]:
     if updated and (date.fromisoformat(m.stamp) - date.fromisoformat(updated[1])).days > INTERESTS_STALE_DAYS:
         out.append(f"興趣檔上次更新是 {updated[1]}，已超過 {INTERESTS_STALE_DAYS} 天")
     out += [f"〈{m.note(u)['title']}〉的原文含有可疑指令，已忽略" for u in (*m.items, *m.covers) if m.note(u)["suspicious"]]
+    if unread := sum(u not in m.notes for u in m.items):
+        out.append(f"{unread} 則沒有讀完全文，只照摘要列出")
     out += [f"專題〈{title}〉沒寫成，相關新聞放在「其餘收錄」" for title in failed]
     return ["## 本期備註", "", *(f"- {clean(line)}" for line in out), ""] if out else []
 
 
 def assemble(m: Material, plan: Plan, papers: dict[str, dict]) -> str:
-    titles = {i: s.title for i, s in enumerate(plan.specials) if s.body}
     done = [s for s in plan.specials if s.body]
     used = {u for s in done for u in s.uids} | set(papers)
     lost = [u for s in plan.specials if not s.body for u in s.uids]
     rest = [u for u in dict.fromkeys([*m.items, *plan.extras, *lost]) if u not in used]
     head = m.get(plan.headline["uid"])
+    # 讀過全文、逐句標出處的那版優先；沒有才用選題時的
+    top = next((s.body["headline"] for s in done if s.body["headline"]), None) or f"{plan.headline['text']}（{link(outlet(head), head['url'])}）"
     out = [f"# 每日晨間簡報 {m.stamp}", "", f"<!-- subject: {plan.headline['subject']} -->", "",
-           f"> **今日頭條：** {plan.headline['text']}（{link(outlet(head), head['url'])}）。", ""]
+           f"> **今日頭條：** {top}。", ""]
     out += _corrections(m)
     if done:
         out += ["## 專題報導", ""]
-        for s in done:
-            out += _special(s, titles, m.get(s.uids[0])["url"])
+        for i, s in enumerate(plan.specials):
+            if s.body:
+                out += _special(m, plan, i, set(rest))
     if papers:
         out += ["## 機器學習與 Agent 論文", ""]
         for uid, body in papers.items():
@@ -390,9 +462,10 @@ def assemble(m: Material, plan: Plan, papers: dict[str, dict]) -> str:
     return "\n".join(out).rstrip() + "\n"
 
 
-def compose(root: Path, stamp: str, curated: dict, notes: dict[str, dict], ask: Ask) -> str:
+def compose(root: Path, stamp: str, curated: dict, notes: dict[str, dict], ask: Ask) -> tuple[str, bool]:
+    """(報告, 完整)。選了專題卻一篇都沒寫成就是不完整。"""
     m = load(root, stamp, curated, notes)
-    plan = _retry(ask, _prompt("select.md", _select_payload(m)), "write_select", lambda r: (_plan(m, r), None))
+    plan = _retry(ask, _prompt("select.md", _select_payload(m)), "write_select", lambda r: _plan(m, r))
     print(f"[writer] 選題：{len(plan.specials)} 篇專題、{len(plan.papers)} 篇論文", file=sys.stderr)
     with ThreadPoolExecutor(max_workers=PARALLEL_ASKS) as pool:
         bodies = [pool.submit(_soft, lambda s=s: write_special(m, plan, s, ask), s.title) for s in plan.specials]
@@ -400,4 +473,4 @@ def compose(root: Path, stamp: str, curated: dict, notes: dict[str, dict], ask: 
         for special, job in zip(plan.specials, bodies, strict=True):
             special.body = job.result()
         papers = {u: body for u, job in pages.items() if (body := job.result())}
-    return assemble(m, plan, papers)
+    return assemble(m, plan, papers), not plan.specials or any(s.body for s in plan.specials)

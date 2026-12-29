@@ -61,4 +61,4 @@ _TABLE = str.maketrans(_HANS, _HANT) | str.maketrans(*_MORE)
 
 
 def to_hant(text: str) -> str:
-    return text.translate(_TABLE)
+    return text.translate(_TABLE).replace("關系", "關係").replace("聯系", "聯繫")  # 系在繁體也是常用字，只改這兩個詞

@@ -33,6 +33,9 @@ REPLIES = {
         {"uid": "f" * 16, "events": []},  # 不是今天的 uid：略過
     ]},
 }
+for _reply in REPLIES.values():
+    for _row in _reply["items"]:
+        _row.update(title="題", line="行", points=["點"])  # 筆記的必填欄位
 
 
 def fake(stamp: str, calls: list[str] | None = None):

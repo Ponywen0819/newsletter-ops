@@ -27,7 +27,7 @@ CURATED = {
 }
 SELECT = {"headline": {"uid": A, "text": "大事。", "subject": "大事"},
           "specials": [{"title": "專題一", "uids": [A, D, "0" * 16], "angle": "x"}, {"title": "專題二", "uids": [B, A], "angle": "y"}],
-          "links": [{"a": 1, "b": 2, "why": "同一筆資金"}], "papers": [P, A], "extras": [N]}
+          "links": [{"a": 1, "b": 2, "why": "同一筆資金"}, {"a": 1, "b": C, "why": "供應鏈"}], "papers": [P, A], "extras": [N]}
 STORY = {"intro": "導言", "bullets": [{"label": "最新進展", "text": "漲了 12%[#1][#2]。"}, {"label": "為何重要", "text": "影響大 [#1]。"}]}
 PAPER = {"problem": "p", "method": "m", "result": "r", "why": "w", "org": "MIT"}
 
@@ -58,12 +58,13 @@ def fake(**replies):
 
 def test_report(root):
     """每則剛好出現一次、出處由程式換成連結、兩篇都有關聯；沒有筆記時用標題與摘要。"""
-    md = compose.compose(root, STAMP, CURATED, {}, fake())
+    md, _ = compose.compose(root, STAMP, CURATED, {}, fake())
     report = parse_report(md)
     assert report["subject"] == "大事" and "大事（BBC）" in report["headline"]
     assert sorted(uids_of(report)) == sorted([A, B, C, P, N])
     assert f"漲了 12%（[BBC](https://{A[:3]}.example/x)、[Guardian](https://{D[:3]}.example/x)）。" in md
     assert "- 關聯：同一筆資金（見〈專題二〉）。" in md and "- 關聯：同一筆資金（見〈專題一〉）。" in md
+    assert "- 關聯：供應鏈（見其餘收錄的〈丙〉）。" in md
     assert "來源評級：已被 NeurIPS 2026 接受" in md
     assert "**（搜尋補充） — " in md
     assert "Nature 抓取失敗（HTTP Error 503: down）" in md and "world 86 則" in md and "science" not in md
@@ -82,7 +83,7 @@ def test_failed_story_goes_to_rest(root):
     """一篇寫不出來：它的新聞改放其餘收錄，另一篇也不提關聯。"""
     def story(payload, _):
         return ValueError("壞掉") if payload["title"] == "專題一" else STORY
-    md = compose.compose(root, STAMP, CURATED, {}, fake(write_story=story))
+    md, _ = compose.compose(root, STAMP, CURATED, {}, fake(write_story=story))
     assert sorted(uids_of(parse_report(md))) == sorted([A, B, C, P, N])
     assert "關聯" not in md and "專題〈專題一〉沒寫成" in md
 
@@ -95,8 +96,45 @@ def test_problem_is_sent_back(root):
     def story(payload, prompt):
         prompts.append(prompt)
         return STORY if "上一版的問題" in prompt else bad
-    md = compose.compose(root, STAMP, CURATED, {}, fake(write_story=story))
+    md, _ = compose.compose(root, STAMP, CURATED, {}, fake(write_story=story))
     assert "77%" not in md and any("77%" in p and "為何重要" in p for p in prompts)
+
+
+def test_unsupported_sentences_are_left_out(root):
+    """兩次都改不好：沒有真出處、數字單位錯的句子不寫，不會照登。"""
+    bad = {**STORY, "bullets": [*STORY["bullets"], {"label": "影響", "text": "漲了 12 億[#1]。"}, {"label": "後續", "text": "編號不存在[#9]。"}]}
+    md, complete = compose.compose(root, STAMP, CURATED, {}, fake(write_story=bad))
+    assert complete and "漲了 12%" in md and "12 億" not in md and "編號不存在" not in md
+
+
+def test_story_can_fix_title_headline_and_drop_link(root):
+    """讀過全文的那一步可以改標題、逐句標頭條出處；有一邊說沒有具體關聯，兩邊都不寫。"""
+    def story(payload, _):
+        if payload["title"] == "專題二":
+            return {**STORY, "relations": [{"id": 0, "text": ""}]}
+        assert payload["headline"]
+        return {**STORY, "title": "改過的標題", "headline": "甲漲了 12%[#1][#2]"}
+    md, _ = compose.compose(root, STAMP, CURATED, {}, fake(write_story=story))
+    assert "**[改過的標題](" in md and "同一筆資金" not in md
+    assert f"今日頭條：** 甲漲了 12%（[BBC](https://{A[:3]}.example/x)、[Guardian](https://{D[:3]}.example/x)）。" in md
+
+
+def test_all_stories_failed_is_incomplete(root):
+    md, complete = compose.compose(root, STAMP, CURATED, {}, fake(write_story=ValueError("壞掉")))
+    assert not complete and "專題報導" not in md and "4 則沒有讀完全文" in md
+
+
+def test_background_keeps_each_event_and_date(root):
+    """同一篇舊報導的兩個事件都給模型、共用編號；今天的短訊不算前情。"""
+    (root / "data" / "stories").mkdir(parents=True)
+    past = [{"date": d, "url": u, "summary": t, "source": "NPR", "kind": "same", "status": k}
+            for d, u, t, k in (("2025-12-30", "https://old", "一", "active"), ("2025-12-30", "https://old", "二", "invalid"), (STAMP, "https://new", "三", "active"))]
+    (root / "data" / "stories" / f"{STAMP}.json").write_text(json.dumps({"stories": [{"uids": [A], "past": past}]}), encoding="utf-8")
+    seen = []
+    compose.compose(root, STAMP, CURATED, {}, fake(write_story=lambda payload, _: seen.append(payload) or STORY))
+    first = next(p for p in seen if p["title"] == "專題一")
+    assert [(p["summary"], p["status"]) for p in first["past"]] == [("一", "active"), ("二", "invalid")]
+    assert len({p["n"] for p in first["past"]}) == 1 and [p["summary"] for p in first["also_today"]] == ["三"]
 
 
 def test_fatal_errors_propagate(root):
@@ -112,10 +150,11 @@ def test_model_cannot_add_links_or_comments():
     refs = [{"source": "A", "url": "https://a"}]
     assert compose.clean("看 [這裡](https://evil) https://evil/x <!-- mark -->\n第二行") == "看 這裡 mark 第二行"
     assert compose.cite("事實（[#1]），另一句 [#9]。", refs) == "事實（[A](https://a)），另一句。"
-    assert compose.cite("事實。[#1] 下一句。", refs) == "事實（[A](https://a)）。 下一句。"
+    assert compose.cite("事實。[#1] 下一句。", refs) == "事實（[A](https://a)）。下一句。"
 
 
 def test_to_hant():
+    assert to_hant("关系、星系") == "關係、星系"
     assert to_hant("对关心的这波启动、什么机构，皇后在后里") == "對關心的這波啟動、什麼機構，皇后在后里"
 
 
@@ -123,5 +162,5 @@ def test_corrections(root):
     (root / "data" / "kg").mkdir(parents=True)
     (root / "data" / "kg" / f"{STAMP}.json").write_text(json.dumps({"corrections": [
         {"date": "2025-12-28", "summary": "Acme 收購 Beta。", "url": "https://old", "status": "invalid", "by_uid": B}]}), encoding="utf-8")
-    md = compose.compose(root, STAMP, CURATED, {}, fake())
+    md, _ = compose.compose(root, STAMP, CURATED, {}, fake())
     assert "- 12/28 報導的「Acme 收購 Beta」，已被撤回或推翻（[原報導](https://old)）；見今天的〈乙〉。" in md

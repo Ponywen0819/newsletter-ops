@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import os
 import re
 import sys
@@ -34,7 +35,7 @@ from newsletter_shared.lock import locked
 from newsletter_shared.report_data import extract_mark_uids
 from newsletter_writer import notes
 from newsletter_writer.hant import to_hant
-from newsletter_writer.notes import LIMITS, PARALLEL_ASKS, Ask, article, batches
+from newsletter_writer.notes import PARALLEL_ASKS, Ask, article, batches, limits
 
 VERSION = 1                 # 萃取 prompt 或驗收規則改了就加一，舊的事件會在下次碰到時重抽
 MODEL = runner.FAST_MODEL
@@ -71,9 +72,9 @@ def grounded(quote: str, text: str) -> bool:
 parse_json = runner.parse_json_object
 
 
-def model_ask(token: str) -> Ask:
+def model_ask(token: str, until: float = math.inf) -> Ask:
     def ask(prompt: str, stage: str) -> dict:
-        return runner.ask_json(prompt, token=token, stage=stage, tag="kg", model=MODEL, **LIMITS)
+        return runner.ask_json(prompt, token=token, stage=stage, tag="kg", model=MODEL, **limits(until))
     return ask
 
 
@@ -121,9 +122,9 @@ def _load_aliases(con: psycopg.Connection, root: Path = ROOT) -> dict[str, tuple
     return kg_store.alias_map(con)
 
 
-def extract(con: psycopg.Connection, stamp: str, items: list[dict], ask: Ask,
-            root: Path = ROOT) -> dict:
-    """萃取還沒抽過（或萃取器版本較舊）的則。回傳統計。"""
+def extract(con: psycopg.Connection, stamp: str, items: list[dict], ask: Ask,  # noqa: PLR0913
+            *, root: Path = ROOT, rows: dict[str, dict] | None = None) -> dict:
+    """萃取還沒抽過（或萃取器版本較舊）的則。rows：已經讀好的筆記，沒給才去讀。回傳統計。"""
     wanted = [i["uid"] for i in items if i.get("uid")]
     if not wanted:
         return {"items": 0, "extracted": 0, "dropped": 0}
@@ -132,7 +133,7 @@ def extract(con: psycopg.Connection, stamp: str, items: list[dict], ask: Ask,
     if not todo:
         return {"items": 0, "extracted": 0, "dropped": 0}
     aliases = _load_aliases(con, root)
-    rows_by_uid = notes.read(root, stamp, list(todo.values()), ask)
+    rows_by_uid = notes.read(root, stamp, list(todo.values()), ask) if rows is None else {u: rows[u] for u in todo if u in rows}
     kept = dropped = 0
     if rows_by_uid:
         with con.transaction(), con.cursor() as cur:
@@ -303,9 +304,9 @@ def load_items(root: Path, stamp: str) -> list[dict]:
     return items_of(json.loads((root / "data" / "curated" / f"{stamp}.json").read_text(encoding="utf-8")))
 
 
-def grow(con: psycopg.Connection, stamp: str, items: list[dict], ask: Ask,
-         root: Path = ROOT) -> dict:
-    return {**extract(con, stamp, items, ask, root=root), **relate(con, stamp, {i["uid"]: article(i) for i in items}, ask)}
+def grow(con: psycopg.Connection, stamp: str, items: list[dict], ask: Ask,  # noqa: PLR0913
+         *, root: Path = ROOT, rows: dict[str, dict] | None = None) -> dict:
+    return {**extract(con, stamp, items, ask, root=root, rows=rows), **relate(con, stamp, {i["uid"]: article(i) for i in items}, ask)}
 
 
 def edition(now: datetime | None = None) -> str:
@@ -331,13 +332,13 @@ def grow_pool(root: Path, stamp: str, ask: Ask) -> dict:
             con.close()
 
 
-def build(root: Path, stamp: str, ask: Ask) -> dict:
+def build(root: Path, stamp: str, ask: Ask, rows: dict[str, dict] | None = None) -> dict:
     """萃取、比對、寫背景檔。回傳統計（也記進 metrics）。"""
     with locked(root / "state" / "kg"):
         items = load_items(root, stamp)
         con = kg_store.connect()
         try:
-            stats = grow(con, stamp, items, ask, root=root)
+            stats = grow(con, stamp, items, ask, root=root, rows=rows)
             bg = background(con, stamp, root, kg_flags.read(root / "state" / "kg_flags.jsonl"))
         finally:
             con.close()
@@ -345,11 +346,12 @@ def build(root: Path, stamp: str, ask: Ask) -> dict:
     return {**stats, "background": len(bg["events"]), "corrections": len(bg["corrections"])}
 
 
-def prepare(stamp: str, token: str, root: Path = ROOT, ask: Ask | None = None) -> None:
+def prepare(stamp: str, token: str, root: Path = ROOT, ask: Ask | None = None,
+            rows: dict[str, dict] | None = None) -> None:
     """newsletter-write 開始前呼叫。失敗只記錄，不擋寫報告（那天就沒有背景）。"""
     (root / "data" / "kg" / f"{stamp}.json").unlink(missing_ok=True)  # 不要讓 writer 讀到上一次的舊背景
     try:
-        stats = build(root, stamp, ask or model_ask(token))
+        stats = build(root, stamp, ask or model_ask(token), rows)
     except Exception as exc:
         traceback.print_exc()
         metrics.record("kg", status="error", error=f"{type(exc).__name__}: {exc}"[:300])

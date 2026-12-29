@@ -41,8 +41,8 @@ def setup(tmp_path, monkeypatch):
     return tmp_path, stamp
 
 
-def run_main(monkeypatch, capsys, result, argv=()):
-    monkeypatch.setattr(write.compose, "compose", mock.Mock(side_effect=[result]))
+def run_main(monkeypatch, capsys, result, argv=(), complete=True):
+    monkeypatch.setattr(write.compose, "compose", mock.Mock(side_effect=[result if isinstance(result, Exception) else (result, complete)]))
     code = main(list(argv))
     cap = capsys.readouterr()
     assert cap.out == ""
@@ -54,8 +54,15 @@ def test_main_ok(setup, monkeypatch, capsys):
     code, err = run_main(monkeypatch, capsys, GOOD)
     assert code == 0 and "漏掉 1 則" in err and "1 則沒有筆記" in err
     assert (root / "reports" / f"{stamp}.md").read_text(encoding="utf-8") == GOOD
-    kg.prepare.assert_called_once_with(stamp, "")
+    assert kg.prepare.call_args.args[:3] == (stamp, "", root) and kg.prepare.call_args.args[4] == {}  # 沿用讀好的筆記
     stories.prepare.assert_called_once_with(stamp, root)
+
+
+def test_main_incomplete(setup, monkeypatch, capsys):
+    """專題全部寫失敗：報告照寫，但回失敗讓排程重跑。"""
+    root, stamp = setup
+    assert run_main(monkeypatch, capsys, GOOD, complete=False)[0] == 1
+    assert (root / "reports" / f"{stamp}.md").exists()
 
 
 def test_main_date(setup, monkeypatch, capsys):
