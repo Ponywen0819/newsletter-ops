@@ -249,7 +249,7 @@ def _sources(m: Material, special: Special, plan: Plan) -> tuple[dict, list[dict
             seen[p["url"]] = number(p)
         else:
             refs[seen[p["url"]] - 1] = {**(old := refs[seen[p["url"]] - 1]), "summary": f"{old.get('summary')} {p.get('summary')}"}
-        row = {"n": seen[p["url"]], "source": outlet(p), "date": p.get("date"), "summary": p.get("summary"),
+        row = {"n": seen[p["url"]], "source": outlet(p), "reported": p.get("date"), "summary": p.get("summary"),
                "kind": p.get("kind"), "status": p.get("status"), "outlets": p.get("sources")}
         (before if (p.get("date") or "") < m.stamp else today).append(row)
     related = [{"id": i, "title": _title(m, plan, i), "why": why,
@@ -415,7 +415,7 @@ def _corrections(m: Material, plan: Plan) -> list[str]:
         if now == "":
             continue
         day = date.fromisoformat(c["date"])
-        verdict = "後來有不同說法" if c.get("status") == "disputed" else "已被撤回或推翻"
+        verdict = "後來有不同說法" if c.get("status") == "disputed" else "已有更新"
         links = [link("原報導", c["url"])]
         if c.get("by_url"):
             links.append(link(outlet({"source": c.get("by_source")}), c["by_url"]))

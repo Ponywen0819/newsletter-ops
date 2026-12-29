@@ -147,6 +147,7 @@ def test_background_keeps_each_event_and_date(root):
     compose.compose(root, STAMP, CURATED, {}, fake(write_story=lambda payload, _: seen.append(payload) or STORY))
     first = next(p for p in seen if p["title"] == "專題一")
     assert [(p["summary"], p["status"]) for p in first["past"]] == [("一", "active"), ("二", "invalid")]
+    assert all(p["reported"] < STAMP for p in first["past"])
     assert len({p["n"] for p in first["past"]}) == 1 and [p["summary"] for p in first["also_today"]] == ["三"]
 
 
@@ -179,4 +180,4 @@ def test_corrections(root):
     select = {**SELECT, "corrections": [{"id": 0, "text": "Beta 否認"}, {"id": 1, "text": ""}]}
     md, _ = compose.compose(root, STAMP, CURATED, {}, fake(write_select=select))
     assert "看不出" not in md
-    assert "- 12/28 報導的「Acme 收購 Beta」，已被撤回或推翻：Beta 否認（[原報導](https://old)、[NPR](https://new)）；見今天的〈乙〉。" in md
+    assert "- 12/28 報導的「Acme 收購 Beta」，已有更新：Beta 否認（[原報導](https://old)、[NPR](https://new)）；見今天的〈乙〉。" in md
