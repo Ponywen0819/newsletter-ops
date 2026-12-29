@@ -18,8 +18,8 @@ def test_imports(agent):
     _, mod, members = agent
     mod.write_text("from newsletter_shared import metrics\nimport newsletter_agent.y\n")
     assert check(members) == []
-    mod.write_text("import newsletter_notify.render_email\n")
-    assert any("不可 import newsletter_notify" in e for e in check(members))
+    mod.write_text("import newsletter_writer.write\n")
+    assert any("不可 import newsletter_writer" in e for e in check(members))
 
 
 def test_no_file_dunder(agent):
@@ -31,9 +31,9 @@ def test_no_file_dunder(agent):
 def test_deps(agent, tmp_path):
     base, mod, members = agent
     mod.write_text("")
-    (base / "pyproject.toml").write_text('[project]\nname = "newsletter-agent"\ndependencies = ["newsletter-notify"]\n')
+    (base / "pyproject.toml").write_text('[project]\nname = "newsletter-agent"\ndependencies = ["newsletter-writer"]\n')
     assert any("pyproject.toml" in e for e in check(members))
-    assert any("目錄不存在" in e for e in check({"notify": (tmp_path / "notify", {"shared"})}))
+    assert any("目錄不存在" in e for e in check({"writer": (tmp_path / "writer", {"shared"})}))
     apps = {"worker": (tmp_path / "apps" / "worker", set()), "agent": (base, {"worker"})}
     assert any("apps/" in e for e in check(apps))
 

@@ -1,14 +1,12 @@
 #!/usr/bin/env python3
-"""開發工具：正式區 → 測試區的資料快照、重寫報告比較、測試區寄出的信、本機範例資料、兩區狀態、回饋備份還原演練。
+"""開發工具：正式區 → 測試區的資料快照、重寫報告比較、本機範例資料、兩區狀態。
 
 用法（repo 根目錄）：npm run devtools -- <指令>，或 uv run --project packages/shared python deploy/devtools.py <指令>
 
   snapshot [--to-local] [--from FILE] [--no-import]   正式區的資料複製到測試區（或本機）；快照留一份在 .devtools/snapshots/
   compare DATE [--no-run]                           測試區用正式區那天的素材重寫報告，和正式區那份比較
-  outbox [--name NAME]                              測試區「寄出」的信（logs/outbox/），存成可以開的 HTML
   seed [--root DIR] [--keep-dates] [--force]        本機開發用的範例資料（deploy/sample-data/）
   status                                            兩區的 worker、最近一次執行
-  restore-feedback FILE [--to-local]                回饋備份信的附件還原到測試區（或本機），順便檢查備份能不能用
 
 設定（環境變數，或 repo 根目錄 .env 裡同名的行）：
   NEWSLETTER_PROD_SSH       正式機的 ssh 目的地（user@host 或 ~/.ssh/config 的別名）；用到正式區的指令才需要
@@ -230,13 +228,6 @@ def read_file(root, name):
     sys.stdout.buffer.flush()
 
 
-def list_dir(root, name):
-    p = root / name
-    rows = [{"name": f.name, "size": f.stat().st_size, "mtime": f.stat().st_mtime}
-            for f in sorted(p.iterdir()) if f.is_file()] if p.is_dir() else []
-    print(json.dumps(rows))
-
-
 def env_status(root):
     """worker 的 /status、最近的報告。"""
     import urllib.request
@@ -270,7 +261,7 @@ def start_job(kind, query):
 # ---- 送進容器 ----
 
 REMOTE_FUNCS = (_locked, _pipeline_lock, _allowed, _add_bytes, export_snapshot, _read_snapshot, _write_file,
-                _remove_stale, import_snapshot, read_file, list_dir, env_status, start_job)
+                _remove_stale, import_snapshot, read_file, env_status, start_job)
 
 
 def remote_code(call: str) -> str:
@@ -548,47 +539,6 @@ def cmd_compare(args, env) -> int:
     return 0
 
 
-# ---- 測試區的信 ----
-
-def eml_to_html(raw: bytes) -> str:
-    """.eml → 可以直接開的 HTML：信頭一段，再接 HTML 部分（純文字信就用 <pre>）。"""
-    import email
-    import email.policy
-    from html import escape
-    msg = email.message_from_bytes(raw, policy=email.policy.default)
-    head = "".join(f"<div><b>{k}:</b> {escape(str(msg[k] or ''))}</div>" for k in ("Subject", "From", "To", "Date"))
-    body = msg.get_body(("html", "plain"))
-    content = body.get_content() if body is not None else ""
-    if body is None or body.get_content_type() != "text/html":
-        content = f"<pre>{escape(content)}</pre>"
-    files = [p.get_filename() for p in msg.iter_attachments() if p.get_filename()]
-    if files:
-        head += f"<div><b>附件:</b> {escape('、'.join(files))}</div>"
-    banner = f'<div style="font:13px sans-serif;background:#fffbe6;border-bottom:1px solid #ddd;padding:8px">{head}</div>'
-    return banner + content
-
-
-def cmd_outbox(args, env) -> int:
-    test = target("test", env)
-    rows = json.loads(test.run("list_dir(ROOT, 'logs/outbox')"))
-    if not rows:
-        print("測試區的 logs/outbox/ 是空的（還沒寄過信，或沒設 NEWSLETTER_MAIL_OUTBOX）")
-        return 0
-    for r in rows[-10:]:
-        print(f"{datetime.fromtimestamp(r['mtime']):%m-%d %H:%M}  {r['size'] / 1024:6.1f} KB  {r['name']}")
-    name = args.name or rows[-1]["name"]
-    if "/" in name or "\\" in name:
-        raise DevError("--name 只要檔名", 2)
-    raw = test.run(f"read_file(ROOT, {'logs/outbox/' + name!r})")
-    out = WORK / "outbox"
-    out.mkdir(parents=True, exist_ok=True)
-    (out / name).write_bytes(raw)
-    page = out / (Path(name).stem + ".html")
-    page.write_text(eml_to_html(raw), encoding="utf-8")
-    print(f"\n{name} 存在 {page.relative_to(REPO).as_posix()}（瀏覽器開）")
-    return 0
-
-
 # ---- 範例資料 ----
 
 def sample_files(sample: Path = SAMPLE) -> dict[str, bytes]:
@@ -654,66 +604,6 @@ def cmd_status(args, env) -> int:
             continue
         print("\n".join(format_status(f"{name}：{t.ssh or '本機'}", st)))
     return code
-
-
-# ---- 回饋備份還原 ----
-
-def check_feedback(data: bytes) -> tuple[dict, list[str]]:
-    """檢查 feedback.jsonl：每列是有 uid 與 mark 的 JSON。回傳 (統計, 錯誤)。"""
-    errors, uids, dates, rows = [], set(), [], 0
-    try:
-        text = data.decode("utf-8")
-    except UnicodeDecodeError as exc:
-        return {}, [f"不是 UTF-8：{exc}"]
-    for n, line in enumerate(text.splitlines(), 1):
-        if not line.strip():
-            continue
-        try:
-            row = json.loads(line)
-        except ValueError as exc:
-            errors.append(f"第 {n} 列不是 JSON：{exc}")
-            continue
-        if not isinstance(row, dict) or not UID_RE.fullmatch(str(row.get("uid", ""))) or not isinstance(row.get("mark"), str):
-            errors.append(f"第 {n} 列缺 uid（16 位 hex）或 mark")
-            continue
-        rows += 1
-        uids.add(row["uid"])
-        if isinstance(row.get("collected_at"), str):
-            dates.append(row["collected_at"][:10])
-    stats = {"rows": rows, "uids": len(uids), "first": min(dates, default=None), "last": max(dates, default=None),
-             "uid_set": uids}
-    if not rows and not errors:
-        errors.append("一列都沒有")
-    return stats, errors
-
-
-def cmd_restore_feedback(args, env) -> int:
-    data = Path(args.file).read_bytes()
-    stats, errors = check_feedback(data)
-    if errors:
-        raise DevError("備份檔有問題，不還原：\n  " + "\n  ".join(errors[:10]), 65)
-    print(f"備份：{stats['rows']} 列、{stats['uids']} 則，{stats['first']} ～ {stats['last']}")
-    with contextlib.suppress(DevError):
-        snap = latest_snapshot()
-        now, _ = check_feedback(snapshot_members(snap.read_bytes()).get(FEEDBACK, b""))
-        if now:
-            lost = len(now["uid_set"] - stats["uid_set"])
-            print(f"和最新快照（{snap.name}，{now['rows']} 列）比：備份少了 {lost} 則"
-                  + ("——備份之後才按的回饋，還原會失去這些" if lost else ""))
-    buf = io.BytesIO()
-    with tarfile.open(fileobj=buf, mode="w:gz") as tar:
-        _add_bytes(tar, FEEDBACK, data)
-    if args.to_local:
-        result = local_import(Path(args.root).resolve(), buf.getvalue(), {FEEDBACK})
-        where = f"本機 {Path(args.root).resolve()}"
-    else:
-        test = target("test", env)
-        result = json.loads(test.run(f"print(json.dumps(import_snapshot(ROOT, sys.stdin.buffer, {{{FEEDBACK!r}}})))",
-                                     buf.getvalue()))
-        where = test.label()
-    ok = result["sha256"].get(FEEDBACK) == hashlib.sha256(data).hexdigest()
-    print(f"已還原到 {where}：state/feedback.jsonl " + ("內容和備份一致" if ok else "內容和備份不一致！"))
-    return 0 if ok else 1
 
 
 def evaluate_day(curated_path: Path, report_path: Path, kg_path: Path | None = None) -> dict:
@@ -819,25 +709,19 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("date", help="YYYY-MM-DD")
     p.add_argument("--no-run", action="store_true", help="不重寫，直接比較測試區現有的那份")
     p.add_argument("--snapshot", help="正式區那份報告取自哪個快照，預設最新的")
-    p = sub.add_parser("outbox", help="測試區寄出的信")
-    p.add_argument("--name", help="哪一封（檔名），預設最新的")
     p = sub.add_parser("seed", help="本機開發用的範例資料")
     p.add_argument("--root", default=str(REPO), help="資料根目錄，預設 repo 根")
     p.add_argument("--keep-dates", action="store_true", help="不把日期平移到今天")
     p.add_argument("--force", action="store_true", help="已有資料也覆蓋")
     sub.add_parser("status", help="兩區的 worker、最近一次執行")
-    p = sub.add_parser("restore-feedback", help="回饋備份還原到測試區（或本機）")
-    p.add_argument("file", help="備份信的附件 feedback-YYYY-MM-DD.jsonl")
-    p.add_argument("--to-local", action="store_true")
-    p.add_argument("--root", default=str(REPO))
     p = sub.add_parser("eval", help="對多日 golden curated／reports 執行量化回歸評估")
     p.add_argument("--root", default=str(REPO), help="含 data/curated 與 reports 的根目錄")
     p.add_argument("--reports", help="改評估指定目錄的報告（比較改寫成果用）")
     p.add_argument("--baseline", help="對照組報告目錄，印出指標差異")
     p.add_argument("--json", dest="json_out", action="store_true", help="輸出 JSON 格式")
     args = ap.parse_args(argv)
-    handlers = {"snapshot": cmd_snapshot, "compare": cmd_compare, "outbox": cmd_outbox, "seed": cmd_seed,
-                "status": cmd_status, "restore-feedback": cmd_restore_feedback, "eval": cmd_eval}
+    handlers = {"snapshot": cmd_snapshot, "compare": cmd_compare, "seed": cmd_seed,
+                "status": cmd_status, "eval": cmd_eval}
     try:
         return handlers[args.cmd](args, load_env())
     except DevError as exc:

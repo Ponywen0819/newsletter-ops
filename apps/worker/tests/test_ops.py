@@ -61,14 +61,14 @@ def test_status_fields(api):
 
 def test_run_records_job(api, jobs):
     _, req = api
-    status, body = req("POST", "/run?from=render")
+    status, body = req("POST", "/run?from=write")
     assert status == 202 and body["id"] and body["started_at"]
     assert req("GET", "/status")[1]["current"]["kind"] == "run"
     wait(lambda: finished(req) is not None)
     job = finished(req)
-    assert job["id"] == body["id"] and job["kind"] == "run" and job["from"] == "render" and job["exit_code"] == 0
+    assert job["id"] == body["id"] and job["kind"] == "run" and job["from"] == "write" and job["exit_code"] == 0
     assert job["log"] == f"logs/{datetime.now():%Y-%m}.log" and isinstance(job["offset"], int)
-    assert not ran(jobs, "collect") and ran(jobs, "render") and ran(jobs, "send")
+    assert not ran(jobs, "collect") and ran(jobs, "write")
     log = (jobs / job["log"]).read_text(encoding="utf-8")[job["offset"]:]
     assert "完成" in log
     assert json.loads((jobs / "state" / "last_job.json").read_text(encoding="utf-8"))["id"] == body["id"]

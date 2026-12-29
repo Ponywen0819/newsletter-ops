@@ -1,7 +1,7 @@
 # collect
 
 蒐集：抓取 → 整理 → 搜尋補 RSS 弱的主題 → 補原文 → 同一件事的別家報導，產出當日的 `data/curated/<date>.json`，寫報告的 [writer](../writer/README.md) 只讀這份檔。
-抓取與整理是純標準庫；只有搜尋經由 [llm](../llm/README.md) 用到模型。依賴 [shared](../shared/README.md)、llm，**不認得報告與 email**。
+抓取與整理是純標準庫；只有搜尋經由 [llm](../llm/README.md) 用到模型。依賴 [shared](../shared/README.md)、llm，**不認得報告**。
 專案全貌見[根目錄 README](../../README.md)，已知問題見 [ISSUES.md](ISSUES.md)。
 
 ```

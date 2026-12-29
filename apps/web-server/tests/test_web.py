@@ -297,7 +297,7 @@ def test_reports(req, site: Site, root: Path, uid_a: str) -> None:
         status, _, text = req("GET", path, headers)
         return status, json.loads(text)
 
-    # 晨報：回結構，不是 HTML；巢狀子項目不帶 mark，mark 掛在最外層的項目上（與 email 版型一致）
+    # 晨報：回結構，不是 HTML；巢狀子項目不帶 mark，mark 掛在最外層的項目上
     status, data = get("/api/reports/2026-09-28")
     assert status == 200 and data["date"] == "2026-09-28" and data["marks"] == {}, data
     assert (data["prev"], data["next"]) == ("2026-09-27", None), data  # 前一份＝更舊的，下一份＝更新的
@@ -381,15 +381,14 @@ def test_reports(req, site: Site, root: Path, uid_a: str) -> None:
 
 def test_static(req, shell: str) -> None:
     # 前端：路由一律回 index.html（含 CSP）；沒有行內腳本與樣式
-    for path in ("/", "/reports", "/reports/", "/reports/2026-09-28", "/reports/2026-01-01", "/stats",
-                 "/feedback/0123456789abcdef", "/feedback/0123456789abcdef,1111111111111111"):
+    for path in ("/", "/reports", "/reports/", "/reports/2026-09-28", "/reports/2026-01-01", "/stats"):
         status, headers, body = req("GET", path)
         assert status == 200 and body == shell, (path, status)
         assert headers["content-type"] == "text/html; charset=utf-8" and headers["cache-control"] == "no-cache"
         assert "default-src 'self'" in headers["content-security-policy"] and "frame-ancestors 'none'" in headers["content-security-policy"]
     assert "<style" not in shell and "<script>" not in shell
     # 不認得的路徑：同一份 index.html，但狀態碼是 404（前端畫「找不到頁面」）
-    for path in ("/nope", "/auth", "/reports/abc", "/api", "/reports/2026-09-28/x", "/feedback/0123456789abcdef,"):
+    for path in ("/nope", "/auth", "/reports/abc", "/api", "/reports/2026-09-28/x", "/feedback/0123456789abcdef"):
         status, _, body = req("GET", path)
         assert status == 404 and body == shell, (path, status)
     # 靜態檔：assets 帶 hash 長期快取，其他每次確認；類型照副檔名
@@ -474,18 +473,13 @@ def test_feedback(req, site: Site, root: Path, shell: str, uids: tuple[str, str,
     assert stats["groups"]["topic"][0] == {"name": "未知", "pos": 2, "neg": 1}, stats
     assert stats["asked"] == [{"name": "semiconductor", "count": 2}, {"name": "ai-research", "count": 1}], stats
 
-    # email 連結的確認頁：GET 只讀，絕不寫入；標題來自 curated，沒有就空字串；mark 是目前的標記
+    # 單則回饋：GET 只讀，絕不寫入；標題來自 curated，沒有就空字串；mark 是目前的標記
     before = site.reports.feedback_path.read_text(encoding="utf-8")
     assert get(f"/api/feedback/{uid_a}") == (200, {"uid": uid_a, "date": "2026-09-28", "title": "重點", "mark": ""})
     assert get(f"/api/feedback/{uid_b}")[1] == {"uid": uid_b, "date": "2026-09-28", "title": "", "mark": "-"}
     assert get(f"/api/feedback/{uid_c}")[1]["mark"] == "+"
     for path in (f"/api/feedback/{'e' * 16}", "/api/feedback/xyz", "/api/feedback/", "/api/feedback"):
         assert get(path)[0] == 404, path
-    for v in ("%2B", "-", "+"):
-        status, _, body = req("GET", f"/feedback/{uid_a}?v={v}")
-        assert status == 200 and body == shell, (v, status)
-    assert req("GET", f"/feedback/{'e' * 16}")[0] == 200
-    assert req("GET", "/feedback/xyz")[0] == 404 and req("GET", "/feedback")[0] == 404
     assert site.reports.feedback_path.read_text(encoding="utf-8") == before
 
     # 擋掉不合法的請求，且不寫檔

@@ -2,7 +2,7 @@
 
 寫報告：用 Hermes（本地模型）跑 `packages/writer/prompts/news-digest.md` 的規則（經 system prompt 注入），把當日 `data/curated/<date>.json` 寫成 `reports/<date>.md` 並驗收。
 依賴 [shared](../shared/README.md)、[llm](../llm/README.md)，**不依賴 collect，也不上網**：資料只能來自 curated JSON，
-搜尋補充與原文都由 [collect](../collect/README.md) 先存好，報告的每一句都查得到出處。不產 email、不寄信（那是 [notify](../notify/README.md)）。
+搜尋補充與原文都由 [collect](../collect/README.md) 先存好，報告的每一句都查得到出處。
 專案全貌見[根目錄 README](../../README.md)。
 
 ```

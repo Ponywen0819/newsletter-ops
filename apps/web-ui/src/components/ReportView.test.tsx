@@ -55,7 +55,7 @@ describe('ReportView', () => {
     expect(background.querySelector(':scope > .fb')).not.toBeNull()
     // 兩則新聞各一組、第二則後面的獨立 mark 一組：一共三組（「其餘收錄」那張清單沒有，見下一則測試）
     expect(document.querySelectorAll('.fb')).toHaveLength(3)
-    // 項目有子清單時，按鈕在子清單「之後」（與 email 版型一致），而且仍是最外層項目的直接子節點
+    // 項目有子清單時，按鈕在子清單「之後」，而且仍是最外層項目的直接子節點
     const other = screen.getByText('其他').closest('li')!
     expect(other.lastElementChild).toHaveClass('fb')
     expect(other.lastElementChild!.previousElementSibling?.tagName).toBe('UL')

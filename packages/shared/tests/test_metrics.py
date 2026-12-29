@@ -77,7 +77,7 @@ def test_summary_line():
 
 
 def test_constants():
-    assert PIPELINE_STEPS == ("collect", "write", "render", "send")
+    assert PIPELINE_STEPS == ("collect", "write")
     assert STAGES == ("fetch", "curate", "search", "enrich", "claude", "render", "pipeline")
     assert COST_STAGES == ("claude", "search", "cluster", "kg_extract", "kg_relate", "ask")
 

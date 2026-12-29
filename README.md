@@ -15,10 +15,9 @@ monorepo，用 [Nx](https://nx.dev/) 管所有模組（不分語言）的任務�
 shared ◄── llm ◄─┬── collect
    ▲             ├── writer
    │             └── ask
-   ├────── notify
    └────── web-server ◄┄┄ web-ui    web-ui 不 import 任何模組，只呼叫 web-server 的 API
 
-worker ──▶ shared、collect、writer、ask、notify  apps/：網頁以外的常駐服務；沒有任何成員依賴它
+worker ──▶ shared、collect、writer、ask  apps/：網頁以外的常駐服務；沒有任何成員依賴它
 ```
 
 collect 與 writer 互不依賴：蒐集只寫 `data/curated/<date>.json`，寫報告只讀它。
@@ -28,12 +27,11 @@ collect 與 writer 互不依賴：蒐集只寫 `data/curated/<date>.json`，寫�
 | [packages/shared/](packages/shared/) | `newsletter-shared` | Python | 共用底層（標準庫）：repo 路徑、報告格式的解析與驗證、回饋標記、量測、LLM 端點健康紀錄 | [README](packages/shared/README.md) |
 | [packages/llm/](packages/llm/) | `newsletter-llm` | Python | Hermes 後端（本地模型）的共用執行器：認證、執行、失敗分類、用量紀錄。`hermes-agent` 與 `ddgs` 不是 uv 依賴，部署映像另行安裝 | [README](packages/llm/README.md) |
 | [packages/collect/](packages/collect/) | `newsletter-collect` | Python | 蒐集：RSS／Atom／arXiv 抓取 → 整理評分 → LLM 搜尋補 RSS 弱的主題（程式驗收）→ 補原文 → 同一件事的別家報導，產出 curated JSON | [README](packages/collect/README.md) |
-| [packages/writer/](packages/writer/) | `newsletter-writer` | Python | 寫報告：LLM 依 `prompts/news-digest.md` 的規則把 curated JSON 寫成 `reports/<date>.md` 並驗收；不上網、**不認得 email** | [README](packages/writer/README.md) |
+| [packages/writer/](packages/writer/) | `newsletter-writer` | Python | 寫報告：LLM 依 `prompts/news-digest.md` 的規則把 curated JSON 寫成 `reports/<date>.md` 並驗收；不上網 | [README](packages/writer/README.md) |
 | [packages/ask/](packages/ask/) | `newsletter-ask` | Python | 晨報追問：針對晨報與網路新查資料回答問題，串流輸出事件並記錄 `state/asks.jsonl` | [README](packages/ask/README.md) |
-| [packages/notify/](packages/notify/) | `newsletter-notify` | Python | 外圍：報告 → email → 寄出；之後加別的通知管道放這裡 | [README](packages/notify/README.md) |
 | [apps/web-server/](apps/web-server/) | `newsletter-web-server` | Python | 晨報網頁的後端 JSON API（指令 `newsletter-web`），並提供 web-ui 的建置結果；顯示 LLM 端點健康橫幅 | [README](apps/web-server/README.md) |
 | [apps/web-ui/](apps/web-ui/) | `newsletter-web-ui` | TypeScript | 晨報網頁的前端：Vite + React PWA | [README](apps/web-ui/README.md) |
-| [apps/worker/](apps/worker/) | `newsletter-worker` | Python | 網頁以外的常駐服務：每日排程、補跑，把 collect → write → render → send 四步串起來，整條握一把防重疊的鎖 | [README](apps/worker/README.md) |
+| [apps/worker/](apps/worker/) | `newsletter-worker` | Python | 網頁以外的常駐服務：每日排程、補跑，把 collect → write 兩步串起來，整條握一把防重疊的鎖 | [README](apps/worker/README.md) |
 
 ### 模組慣例
 
@@ -72,7 +70,6 @@ data/kg/<date>.json            知識圖譜給 writer 的背景：相關的舊�
 data/pool.json                白天累積的候選池（worker 的 round，留兩天）
 data/stories/<date>.json       專題素材：同一件事的多家報導與前因（writer/README.md「專題素材」）
 reports/<date>.md              最終報告
-reports/<date>.html            email 版（newsletter-render 產生；.txt 是信件的純文字部分）
 state/seen.json                30 天去重記憶
 state/feedback.jsonl           累積的人工標記，供日後調整關鍵字與 interests.md
 state/kg.lock                  知識圖譜（Postgres，NEWSLETTER_DATABASE_URL）的寫入鎖（可用 newsletter-kg --rebuild 從 curated 重建）
@@ -131,7 +128,7 @@ commit 前自動跑 Ruff（每個 clone 啟用一次；要略過用 `git commit 
 git config core.hooksPath .githooks
 ```
 
-抓取、整理、寄信都只用標準庫；`llm` 模組的後端需要 `hermes-agent` 與 `ddgs`，兩者不在 uv 依賴裡、部署映像另行安裝（git pin，見 [llm/README.md](packages/llm/README.md)），collect 的搜尋與 writer、ask 經由它用本地模型。
+抓取、整理都只用標準庫；`llm` 模組的後端需要 `hermes-agent` 與 `ddgs`，兩者不在 uv 依賴裡、部署映像另行安裝（git pin，見 [llm/README.md](packages/llm/README.md)），collect 的搜尋與 writer、ask 經由它用本地模型。
 規則檔（`packages/writer/prompts/news-digest.md`）裡呼叫的指令都是 `uv run --locked --project <模組> …`，要在 repo 根目錄、有 uv 的環境下執行。
 
 ## 開發
@@ -142,7 +139,7 @@ npx nx run web-ui:dev        # 只起其中一個；web-server:dev、worker:dev 
 ```
 
 - 前端的 `/api` 由 Vite 代理到 web-server；web-server 與 worker 以 repo 根目錄為資料根目錄（讀寫這裡的 `reports/`、`state/` 等）。
-- `worker:dev` 綁 `127.0.0.1`、**不排程**（`NEWSLETTER_SCHEDULE=off`）：不會自己跑每日流程或寄信，只有手動 `POST /run` 才會跑；要跑正式排程用 `worker:start`。
+- `worker:dev` 綁 `127.0.0.1`、**不排程**（`NEWSLETTER_SCHEDULE=off`）：不會自己跑每日流程，只有手動 `POST /run` 才會跑；要跑正式排程用 `worker:start`。
 - Linux、macOS、Windows 都能跑（`newsletter_shared.lock` 在 Windows 用 `msvcrt`）。
 - 沒有資料時先 `npm run seed`：寫入三天的範例報告、curated 與回饋（虛構內容，日期平移到今天）。要真實資料就用 `npm run devtools -- snapshot --to-local` 從正式區複製一份；
   其他開發工具（正式區 → 測試區同步、重寫報告比較、測試區的信、兩區狀態）見 [deploy/README.md](deploy/README.md)「開發工具」。
@@ -153,8 +150,7 @@ npx nx run web-ui:dev        # 只起其中一個；web-server:dev、worker:dev 
 uv run --project packages/collect newsletter-collect --dry-run   # 只測來源連通性
 uv run --project packages/collect newsletter-collect             # 蒐集，產 data/curated/<date>.json（搜尋補充需要本地 LLM 端點設定，沒有就略過）
 uv run --project packages/writer newsletter-write                # LLM 依 prompts/news-digest.md 的規則寫 reports/<date>.md 並驗收（需要 NEWSLETTER_LLM_API_KEY 與本地端點）
-uv run --project packages/notify newsletter-render | uv run --project packages/notify newsletter-send   # 轉成 email 並寄出
-npx nx run worker:once                                  # 整條流程一次跑完（蒐集 → 寫報告 → render → 寄信），和排程跑的是同一件事；有防重疊的鎖
+npx nx run worker:once                                  # 整條流程一次跑完（蒐集 → 寫報告），和排程跑的是同一件事；有防重疊的鎖
 npx nx run worker:start                                 # 常駐排程服務（每天 08:00，見「排程」）
 (cd apps/web-ui && npm install && npm run build)        # 第一次（以及改了前端之後）：建置網頁前端
 uv run --project apps/web-server newsletter-web                 # 晨報網頁，預設 http://127.0.0.1:8787
@@ -162,21 +158,21 @@ uv run --project packages/shared newsletter-feedback            # 收集報告�
 uv run --project packages/shared newsletter-feedback --stats    # 依來源／主題／關鍵字統計回饋
 ```
 
-各指令的選項與細節：蒐集 → [collect/README.md](packages/collect/README.md)；寫報告 → [writer/README.md](packages/writer/README.md)；端點設定與用量 → [llm/README.md](packages/llm/README.md)；email 與寄信 → [notify/README.md](packages/notify/README.md)；網頁 → [web-server/README.md](apps/web-server/README.md)。
+各指令的選項與細節：蒐集 → [collect/README.md](packages/collect/README.md)；寫報告 → [writer/README.md](packages/writer/README.md)；端點設定與用量 → [llm/README.md](packages/llm/README.md)；網頁 → [web-server/README.md](apps/web-server/README.md)。
 
 ## 排程
 
 排程只有一種：常駐的 `worker`，Docker 是 `worker` 容器，不用 Docker 是 systemd 的 `deploy/newsletter-worker.service`。
 每天 08:00（`NEWSLETTER_RUN_AT` 可改）跑一次，輸出進 `logs/<YYYY-MM>.log`；停機錯過了，啟動後補跑（同一天內；失敗的不重跑，要重跑用 `POST /run`）。
-手動的 `worker --once` 和它進同一個 `run_pipeline()`：四步、失敗語意、防重疊的鎖與執行紀錄 `state/last_run.json` 見 [apps/worker/README.md](apps/worker/README.md)，所以混用是安全的。
+手動的 `worker --once` 和它進同一個 `run_pipeline()`：兩步、失敗語意、防重疊的鎖與執行紀錄 `state/last_run.json` 見 [apps/worker/README.md](apps/worker/README.md)，所以混用是安全的。
 
-白天 13:00、18:00、23:00（`NEWSLETTER_ROUNDS` 可改，空字串＝關掉）各跑一輪：抓新聞進候選池 `data/pool.json`、補原文、萃取進知識圖譜，不寫報告不寄信；晨報把候選池併進來挑，白天被擠出 feed 的新聞也選得到，專題串得出前一天下午到晚上的時間線。
-維運頁（`/ops`）可以暫停或改時間，覆寫 `NEWSLETTER_RUN_AT`／`NEWSLETTER_ROUNDS`，狀態存在 `state/schedule.json`（重啟後照舊；端點檢查與備份不受影響）。
+白天 13:00、18:00、23:00（`NEWSLETTER_ROUNDS` 可改，空字串＝關掉）各跑一輪：抓新聞進候選池 `data/pool.json`、補原文、萃取進知識圖譜，不寫報告；晨報把候選池併進來挑，白天被擠出 feed 的新聞也選得到，專題串得出前一天下午到晚上的時間線。
+維運頁（`/ops`）可以暫停或改時間，覆寫 `NEWSLETTER_RUN_AT`／`NEWSLETTER_ROUNDS`，狀態存在 `state/schedule.json`（重啟後照舊；端點檢查不受影響）。
 
 每天 07:30（`NEWSLETTER_AUTH_CHECK_AT` 可改）worker 也會探測一次本地 LLM 端點（一次最小的呼叫），結果寫進 `state/auth_health.json`；端點不健康的話網頁在晨報跑之前就會出現橫幅。
 
-失敗時：暫時性的失敗 30 分鐘後從失敗的那一步自動重跑一次（寄信失敗不會重寫報告）；每一步有時限，卡住的會被停掉。今天不會再重跑時（重跑也失敗、端點驗證失敗、額度用完）
-worker 寄一封純文字的失敗通知，網頁的今日頁也會顯示哪一步失敗。
+失敗時：暫時性的失敗 30 分鐘後從失敗的那一步自動重跑一次；每一步有時限，卡住的會被停掉。不寄通知；
+網頁的今日頁會顯示哪一步失敗、會不會再重跑，要手動重跑時附上維運頁的連結。
 
 ## 讓它跟著你的研究重心走
 
@@ -189,7 +185,7 @@ worker 寄一封純文字的失敗通知，網頁的今日頁也會顯示哪一�
 
 **漸變**（慢慢偏移，自己察覺不到）→ 靠標記累積資料。看完報告每則填 `+`（有用）、`-`（沒用）：
 可以直接寫在報告 Markdown 裡再跑 `uv run --project packages/shared newsletter-feedback` 收集（格式見 [shared/README.md](shared/README.md)「回饋標記」），
-或在網頁（[web-server/README.md](apps/web-server/README.md)）、email 連結（[notify/README.md](packages/notify/README.md)）按按鈕，都累積到 `state/feedback.jsonl`。
+或在網頁（[web-server/README.md](apps/web-server/README.md)）按按鈕，都累積到 `state/feedback.jsonl`。
 
 累積兩三個月後可以看出：收錄很多卻從未拿到 `+` 的關鍵字該降權、`+` 項目裡反覆出現卻
 不在 boost 清單的詞該加進去、長期沒命中的關鍵字該移除。`uv run --project packages/shared newsletter-feedback --stats`
@@ -204,11 +200,11 @@ pipeline 與 web 跑在家裡一台 host；測試區是另一台機器上的 `do
 `web` 沒有登入，**唯一的防線是那個閘門**；閘門必須做到的事寫在 [deploy/README.md](deploy/README.md)「入口閘門的約定」。
 做法（Docker 與 systemd 兩種）、自動部署、切換步驟與驗收清單見 [deploy/README.md](deploy/README.md)。
 
-## 資料保存：只備份回饋
+## 資料保存：不備份
 
 生成物——`reports/`、`data/`、`state/`、`logs/`——不進版控（Docker 部署時放在 volume `newsletter-data`，見 [deploy/README.md](deploy/README.md)），
 壞了就重來：抓取結果可以重跑，`seen.json` 沒了或壞了（讀不了時當作空的）只會讓時間窗內已報過的新聞再出現一次。
-例外是 `state/feedback.jsonl` 與 `state/kg_flags.jsonl`：一則一則按出來的，丟了無法重來，worker 每週日把它們寄給自己當備份（[worker/README.md](apps/worker/README.md)「回饋備份」）。
+`state/feedback.jsonl` 與 `state/kg_flags.jsonl` 是一則一則按出來的，丟了無法重來，但可以接受，也不備份。
 知識圖譜存在 Postgres（`NEWSLETTER_DATABASE_URL`），也是推算出來的，壞了用 `newsletter-kg --rebuild` 從 `data/curated/` 重建。
 本 repo 是 public，標記含標題與來源，不推上來。
 

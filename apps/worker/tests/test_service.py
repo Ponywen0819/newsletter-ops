@@ -17,7 +17,7 @@ from newsletter_shared import auth_health, lock
 from newsletter_worker import daily
 from newsletter_worker import service as svc
 from newsletter_worker.service import (
-    check_due, due, failure_notice, make_server, next_run_at, parse_hhmm, round_due,
+    check_due, due, make_server, next_run_at, parse_hhmm, round_due,
 )
 
 
@@ -109,20 +109,6 @@ def test_check_due():
     assert check_due(utc, last("2026-11-02T07:30"), CHECK_AT, TPE)
 
 
-def test_failure_notice():
-    n = failure_notice(5, {"date": "2026-11-03", "step": "write"}, ["line a", "line b"], retried=False)
-    assert n["subject"] == "晨報失敗 2026-11-03：撰寫報告（exit 5）"
-    assert "NEWSLETTER_LLM_API_KEY" in n["text"] and "重跑也沒用" in n["text"] and n["text"].endswith("line a\nline b\n")
-    assert "8790/run?from=write'" in n["text"] and n["text"].index("8790/run") < n["text"].index("line a")  # 補跑指令在 log 前面
-    assert "8790/run'" in failure_notice(1, {"step": "collect"}, [], retried=True)["text"]
-    assert "8790/run?from=render'" in failure_notice(1, {"step": "send"}, [], retried=True)["text"]
-    n = failure_notice(6, {"date": "2026-11-03", "step": "write"}, [], retried=False)
-    assert "限速" in n["text"]  # exit 6：模型伺服器限速／過載的提示
-    n = failure_notice(3, {"date": "2026-11-03", "step": "collect"}, [], retried=True)
-    assert "蒐集新聞" in n["subject"] and "已經自動重跑過一次" in n["text"]
-    assert "?" in failure_notice(1, None, [], retried=True)["subject"]
-
-
 def test_http(steps):
     tmp = steps
     service = service_for(tmp, AT)
@@ -155,24 +141,24 @@ def test_http(steps):
         assert last["trigger"] == "manual" and last["exit_code"] == 0
         assert "完成" in (tmp / "logs" / f"{datetime.now():%Y-%m}.log").read_text(encoding="utf-8")
 
-        # ?from=：從指定的步驟開始（send 要 render 的輸出，從 render 起）；不認得的步驟 400
+        # ?from=：從指定的步驟開始；不認得的步驟 400
         reset(tmp)
-        assert req("POST", "/run?from=send")[0] == 202
+        assert req("POST", "/run?from=write")[0] == 202
         wait(idle)
-        assert not (tmp / "write").exists() and (tmp / "render").exists() and (tmp / "send").exists()
+        assert not (tmp / "collect").exists() and (tmp / "write").exists()
         assert req("GET", "/status")[1]["last"]["exit_code"] == 0
-        assert req("POST", "/run?from=nope")[0] == 400
+        assert req("POST", "/run?from=nope")[0] == req("POST", "/run?from=send")[0] == 400
 
         # 執行中：再送是 409；/status 看得到 current；停止後紀錄是被打斷（143）
-        os.environ["FAKE_FAIL"] = "write:hang"
+        os.environ["FAKE_FAIL"] = "collect:hang"
         reset(tmp)
         assert req("POST", "/run")[0] == 202
-        wait((tmp / "write").exists)
+        wait((tmp / "collect").exists)
         assert req("POST", "/run")[0] == 409
         st = req("GET", "/status")[1]
         assert st["state"] == "running" and st["current"]["trigger"] == "manual"
         service.shutdown()
-        assert not (tmp / "render").exists()
+        assert not (tmp / "write").exists()
         st = req("GET", "/status")[1]
         assert st["state"] == "idle" and st["last"]["exit_code"] == daily.EXIT_STOPPED and st["last"]["finished_at"]
         os.environ["FAKE_FAIL"] = ""
@@ -239,58 +225,24 @@ def test_tick_failures_and_retry(steps):
         got = auth_health.read(service.health)
         assert got["ok"] is False and got["kind"] == want, fail
     os.environ["FAKE_FAIL"] = ""
-    # 失敗通知：5、6 今天不會再重跑 → 各寄一封；collect:3 之後還會重跑 → 不寄
-    subjects = [n["subject"] for n in service.notices]
-    assert len(subjects) == 2 and "exit 5" in subjects[0] and "exit 6" in subjects[1]
 
-    # 自動重跑：寄信失敗的話只重跑 render、send，不再呼叫 writer
+    # 自動重跑：從失敗的那步開始，前面的不重跑
     long_ago = "2000-01-01T00:00:00+00:00"
-    today_record(trigger="schedule", finished_at=long_ago, exit_code=1, step="send")
+    today_record(trigger="schedule", finished_at=long_ago, exit_code=1, step="write")
     reset(steps)
     tick(service)
     rec_ = daily.read_record()
     assert rec_["trigger"] == "retry" and rec_["exit_code"] == 0
-    assert not (steps / "collect").exists() and not (steps / "write").exists() and (steps / "send").exists()
-    assert len(service.notices) == 2  # 重跑成功：不寄
+    assert not (steps / "collect").exists() and (steps / "write").exists()
 
-    # 重跑也失敗：寄一封，說已經重跑過
-    today_record(trigger="schedule", finished_at=long_ago, exit_code=1, step="send")
-    os.environ["FAKE_FAIL"] = "send:1"
+    # 重跑也失敗
+    today_record(trigger="schedule", finished_at=long_ago, exit_code=1, step="write")
+    os.environ["FAKE_FAIL"] = "write:1"
     tick(service)
     os.environ["FAKE_FAIL"] = ""
-    assert daily.read_record()["trigger"] == "retry" and "已經自動重跑過一次" in service.notices[-1]["text"]
-    assert len(service.notices) == 3
-    # heartbeat：成功一次一個 True；寄失敗通知時（最終失敗）一個 False；之後還會重跑的不送
+    assert daily.read_record()["trigger"] == "retry"
+    # heartbeat：成功一次一個 True；今天不會再重跑的失敗一個 False；之後還會重跑的不送
     assert service.beats == [True, False, False, True, False]
-
-
-def test_backup(tmp_path):
-    service = service_for(tmp_path, time(23, 59), time(7, 30))
-    fb = service.state / "feedback.jsonl"
-    fb.parent.mkdir(parents=True, exist_ok=True)
-    sunday, monday = tpe("2026-11-08 08:00"), tpe("2026-11-09 08:00")
-    service.backup(sunday)
-    assert service.notices == [] and not (service.state / "backup_week").exists()  # 沒有回饋
-    service.backed_up = None
-    fb.write_text('{"uid": "a"}\n{"uid": "b"}\n')
-    (service.state / "kg_flags.jsonl").write_text('{"uid": "a", "flag": "wrong"}\n')
-    service.backup(tpe("2026-11-08 07:00"))  # 週日但還沒到 check_at
-    service.backup(monday)
-    assert service.notices == []
-    service.backup(sunday)
-    n = service.notices[-1]
-    assert "2 列" in n["subject"] and n["attachments"][0]["filename"] == "feedback-2026-11-08.jsonl"
-    assert Path(n["attachments"][0]["path"]).read_text() == fb.read_text()
-    assert n["attachments"][1]["filename"] == "kg_flags-2026-11-08.jsonl" and "flag" in Path(n["attachments"][1]["path"]).read_text()
-    assert (service.state / "backup_week").read_text() == "2026-W45"
-    service.backup(tpe("2026-11-08 09:00"))
-    again = service_for(tmp_path, time(23, 59), time(7, 30))  # 重啟：讀 backup_week，同週不重寄
-    again.backup(tpe("2026-11-08 10:00"))
-    assert len(service.notices) == 1 and again.notices == []
-    fail = service_for(tmp_path, time(23, 59), time(7, 30))
-    fail.notifier = lambda notice: False
-    fail.backup(tpe("2026-11-15 08:00"))  # 寄不出去：不寫 backup_week
-    assert (service.state / "backup_week").read_text() == "2026-W45"
 
 
 SIGTERM_CHILD = """import os, sys
@@ -300,7 +252,7 @@ from helpers import fake_steps
 from newsletter_worker import service
 service.auth_health.run_check = lambda: {"ok": True, "kind": "ok", "message": ""}  # 不跑真的驗證
 with fake_steps(Path(sys.argv[1])):
-    os.environ.update(FAKE_FAIL="write:hang", NEWSLETTER_RUN_AT="00:00")
+    os.environ.update(FAKE_FAIL="collect:hang", NEWSLETTER_RUN_AT="00:00")
     sys.exit(service.main(["--host", "127.0.0.1", "--port", "0"]))
 """
 
@@ -312,7 +264,7 @@ def test_sigterm(tmp_path):
                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
                             env={**os.environ, "NEWSLETTER_ROOT": str(tmp_path)})
     try:
-        wait((tmp_path / "write").exists)  # 啟動就補跑（00:00 早就過了），卡在 write
+        wait((tmp_path / "collect").exists)  # 啟動就補跑（00:00 早就過了），卡在 collect
         proc.send_signal(signal.SIGTERM)
         out = proc.communicate(timeout=15)[0]
     finally:
@@ -322,15 +274,15 @@ def test_sigterm(tmp_path):
     rec_ = json.loads((tmp_path / "state" / "last_run.json").read_text(encoding="utf-8"))
     assert rec_["exit_code"] == daily.EXIT_STOPPED and rec_["finished_at"] and rec_["trigger"] in ("catchup", "schedule")
     assert "收到停止" in out and f"exit {daily.EXIT_STOPPED}" in out
-    assert not (tmp_path / "render").exists()
+    assert not (tmp_path / "write").exists()
 
 
 def test_schedule_off(steps):
-    """測試區：不排程、不補跑、不驗端點健康、不寄備份，status 沒有下次執行時間；POST /run 照常。"""
+    """測試區：不排程、不補跑、不驗端點健康，status 沒有下次執行時間；POST /run 照常。"""
     service = service_for(steps, time(0, 0), time(0, 0))
     service.scheduled = False
     service.tick(datetime.now(timezone.utc))
-    assert service.current is None and service.checks == [] and service.notices == []
+    assert service.current is None and service.checks == []
     assert service.status()["next_run_at"] is None
     assert service.start("manual") is not None
     service._worker.join(15)

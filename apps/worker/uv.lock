@@ -89,20 +89,6 @@ requires-dist = [{ name = "newsletter-shared", editable = "../../packages/shared
 dev = [{ name = "pytest", specifier = ">=9.2.0" }]
 
 [[package]]
-name = "newsletter-notify"
-version = "0.1.0"
-source = { editable = "../../packages/notify" }
-dependencies = [
-    { name = "newsletter-shared" },
-]
-
-[package.metadata]
-requires-dist = [{ name = "newsletter-shared", editable = "../../packages/shared" }]
-
-[package.metadata.requires-dev]
-dev = [{ name = "pytest", specifier = ">=9.2.0" }]
-
-[[package]]
 name = "newsletter-shared"
 version = "0.1.0"
 source = { editable = "../../packages/shared" }
@@ -127,7 +113,6 @@ source = { editable = "." }
 dependencies = [
     { name = "newsletter-ask" },
     { name = "newsletter-collect" },
-    { name = "newsletter-notify" },
     { name = "newsletter-shared" },
     { name = "newsletter-writer" },
 ]
@@ -141,7 +126,6 @@ dev = [
 requires-dist = [
     { name = "newsletter-ask", editable = "../../packages/ask" },
     { name = "newsletter-collect", editable = "../../packages/collect" },
-    { name = "newsletter-notify", editable = "../../packages/notify" },
     { name = "newsletter-shared", editable = "../../packages/shared" },
     { name = "newsletter-writer", editable = "../../packages/writer" },
 ]

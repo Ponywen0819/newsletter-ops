@@ -120,10 +120,10 @@ def test_worker_down_and_bad_log_path(root: Path) -> None:
 def test_request(req, worker: FakeWorker) -> None:
     status, body = post(req, "/api/ops/request", {"kind": "run"})
     assert status == 200 and body == {"started_at": "2026-09-28T01:00:00+00:00", "id": "abc"}
-    assert post(req, "/api/ops/request", {"kind": "run", "from": "render"})[0] == 200
+    assert post(req, "/api/ops/request", {"kind": "run", "from": "write"})[0] == 200
     assert post(req, "/api/ops/request", {"kind": "kg-rebuild"})[0] == 200
     assert post(req, "/api/ops/request", {"kind": "sources-check"})[0] == 200
-    assert worker.posts == ["/run?from=collect", "/run?from=render", "/job?kind=kg-rebuild", "/job?kind=sources-check"]
+    assert worker.posts == ["/run?from=collect", "/run?from=write", "/job?kind=kg-rebuild", "/job?kind=sources-check"]
     # worker 說正在忙：原因照轉
     worker.reply = (409, {"error": "已有工作在跑，等它結束再試"})
     assert post(req, "/api/ops/request", {"kind": "run"}) == (409, {"error": "已有工作在跑，等它結束再試"})

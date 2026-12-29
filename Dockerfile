@@ -43,7 +43,6 @@ COPY packages/shared/pyproject.toml ./packages/shared/
 COPY packages/llm/pyproject.toml ./packages/llm/
 COPY packages/collect/pyproject.toml ./packages/collect/
 COPY packages/writer/pyproject.toml ./packages/writer/
-COPY packages/notify/pyproject.toml ./packages/notify/
 COPY packages/ask/pyproject.toml ./packages/ask/
 COPY apps/worker/pyproject.toml apps/worker/uv.lock ./apps/worker/
 RUN UV_PROJECT_ENVIRONMENT=/opt/worker uv sync --locked --no-dev --no-editable --no-install-project --no-install-local \

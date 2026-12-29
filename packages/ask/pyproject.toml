@@ -3,7 +3,7 @@ name = "newsletter-ask"
 version = "0.1.0"
 description = "newsletter-ops 的晨報追問：針對晨報內容與網路新查資料回答問題，以 JSONL 串流輸出事件"
 requires-python = ">=3.10"
-# 這個套件不得依賴 collect、writer、notify 或 apps/（deploy/check_boundaries.py 會檢查）。
+# 這個套件不得依賴 collect、writer 或 apps/（deploy/check_boundaries.py 會檢查）。
 dependencies = [
     "newsletter-llm",
     "newsletter-shared",

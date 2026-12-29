@@ -4,7 +4,7 @@ Description=newsletter-ops worker（每日排程，127.0.0.1:8790）
 
 [Service]
 WorkingDirectory=%h/newsletter-ops
-# 機密：GMAIL_USER、GMAIL_APP_PASSWORD 等，範本見 deploy/newsletter.env.example
+# 機密：NEWSLETTER_LLM_API_KEY 等，範本見 deploy/newsletter.env.example
 EnvironmentFile=%h/.config/newsletter-ops/env
 # --host 寫死 127.0.0.1：/status、/run 沒有登入
 # --no-sync：避免每次啟動時 uv 清掉額外 pip install 進 venv 的 hermes-agent 與 ddgs

@@ -13,7 +13,7 @@ const STALE_MS = 10 * 60_000 // 回到前景時，上次載入超過這麼久就
 const transient = (e: Error) =>
   e instanceof ApiError ? e.status >= 502 && e.status <= 504 : !(e instanceof AuthExpiredError)
 
-const STEP: Record<string, string> = { collect: '蒐集新聞', write: '撰寫報告', render: '排版', send: '寄信' }
+const STEP: Record<string, string> = { collect: '蒐集新聞', write: '撰寫報告' }
 const NO_RETRY = new Set([5, 6, 143]) // 和 worker 的 service.NO_RETRY 一致：認證、額度、被停止
 
 /** 當天沒有晨報時，依執行紀錄說明原因；null ＝ 還沒跑或跑成功，照一般的「還沒產出」。 */
