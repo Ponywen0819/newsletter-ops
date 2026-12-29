@@ -364,7 +364,8 @@ def _checked(draft: dict, payload: dict, refs: list[dict], ask: Ask) -> dict:
         if not text or (_usable(text, refs) if cited else not _unsourced(text, refs)):
             fixes[key] = text
     print(f"[writer] 查核「{draft['title']}」：指出 {len(found)} 處，改 {len(fixes)} 處", file=sys.stderr)
-    bullets = [(label, fixes.get(f"b{n}", t)) for n, (label, t) in enumerate(draft["bullets"])]
+    bullets = [(label, re.sub(rf"^-?\s*{re.escape(label)}[：:]\s*", "", fixes.get(f"b{n}", t)))  # 有時會把小標也寫進來
+               for n, (label, t) in enumerate(draft["bullets"])]
     return {**draft, **{k: fixes[k] for k in ("title", "intro", "headline") if k in fixes},
             "bullets": [(label, t) for label, t in bullets if t],
             "relations": {i: fixes.get(f"r{i}", t) for i, t in draft["relations"].items()}}

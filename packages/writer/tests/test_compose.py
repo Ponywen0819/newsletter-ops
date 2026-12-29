@@ -124,10 +124,10 @@ def test_check_fixes_need_a_quote(root):
     story = {**STORY, "bullets": [*STORY["bullets"], {"label": "各方說法", "text": "甲否認[#1]。"}]}
     quote = "甲的別家報導 原文，漲了 12%。"
     select = {**SELECT, "specials": SELECT["specials"][:1], "links": []}
-    problems = [{"id": "b0", "quote": quote, "fixed": "某人說漲了 12%[#1]。"}, {"id": "b2", "quote": quote, "fixed": ""},
+    problems = [{"id": "b0", "quote": quote, "fixed": "- 最新進展：某人說漲了 12%[#1]。"}, {"id": "b2", "quote": quote, "fixed": ""},
                 {"id": "b1", "quote": "this is not in the article", "fixed": "亂改[#1]。"}, {"id": "intro", "quote": quote, "fixed": "新導言[#1]"}]
     md, _ = compose.compose(root, STAMP, CURATED, {}, fake(write_select=select, write_story=story, write_check={"problems": problems}))
-    assert "某人說漲了 12%" in md and "甲否認" not in md and "亂改" not in md and "影響大" in md and "\n新導言\n" in md
+    assert "- 最新進展：某人說漲了 12%" in md and "甲否認" not in md and "亂改" not in md and "影響大" in md and "\n新導言\n" in md
     md, complete = compose.compose(root, STAMP, CURATED, {}, fake(write_check=ValueError("壞掉")))
     assert complete and "漲了 12%" in md
 
