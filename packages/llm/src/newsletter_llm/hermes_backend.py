@@ -84,11 +84,7 @@ def _isolate_stdout():
                 sys.stdout = _STDOUT_REF["real"]
                 _STDOUT_REF["real"] = None
 
-INSTALL_HINT = (
-    "Hermes 後端不可用：缺 hermes-agent。部署映像請安裝 "
-    "git+https://github.com/NousResearch/hermes-agent.git@a6a705983d77be85fa50121eb5f7768f4f6c321d"
-    "（搜尋後端另需 ddgs）"
-)
+INSTALL_HINT = "Hermes 後端不可用：缺 hermes-agent 或 ddgs，安裝方式見 packages/llm/README.md"
 
 # probe() 用的最小驗證提示：一個回合、不開工具，只問端點可達＋金鑰正確。
 CHECK_PROMPT = "Reply with the single word: ok"
