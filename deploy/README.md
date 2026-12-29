@@ -19,10 +19,10 @@ worker 容器：每天 08:00 跑每日流程（be 網路，只有 web 連得到�
   非 root 執行，兩邊共用 base 層（使用者、volume 連結）；`config/` 放在各映像最後一層，只改設定時前面的 venv 層不必重建。web 另外帶前端：先用 Node 建置 `apps/web-ui/`，只把 `dist` 帶進映像，
   所以 host 與映像裡都不需要 Node；worker 的寫報告規則在 `packages/writer/prompts/news-digest.md`（純 prompt 檔，經系統提示注入），不再帶 `.claude/` 的 skill。`.dockerignore` 是白名單，前端原始碼、`apps/web-ui/public/`（圖示）與 `packages/*/prompts/` 要放行才進得了 build context。
 - `docker-compose.yml`：`web`、`worker` 兩個服務與 volume。`worker` 跑 `worker`（見 [apps/worker/README.md](../apps/worker/README.md)），
-  它的 `/status`、`/run`、`/job` 不 publish，而且只在 `be` 網路：`/run` 會燒額度、寄信，只有 web（透過 `/ops` 與 `/api/ask`）連得到，閘門碰不到 worker。
+  它的 `/status`、`/run`、`/job` 不 publish，而且只在 `be` 網路：`/run` 會燒額度，只有 web（透過 `/ops` 與 `/api/ask`）連得到，閘門碰不到 worker。
 - **web 不做任何身分驗證**（讀寫都是），誰能連進來全由閘門決定，所以 web 不 publish，只加入 gateway 建立的 `gw-newsletter` 網路（`external: true`，別名 `newsletter-web`）與 `be`。
   不要為了方便 publish web 的 8787，那等於整站不設防。`gw-newsletter` 不存在時 `docker compose up` 會直接失敗：**gateway 要先部署**。
-- 機密放 `.env`（Gmail 帳密、LLM 端點金鑰 `NEWSLETTER_LLM_API_KEY`），只有 `worker` 拿得到，`web` 容器拿不到（web 只讀 worker 寫好的 `state/auth_health.json` 顯示端點健康橫幅）。`TUNNEL_TOKEN` 屬於 gateway，不放這裡。不再有 OAuth token 與 token 檔。
+- 機密放 `.env`（資料庫連線字串、LLM 端點金鑰 `NEWSLETTER_LLM_API_KEY`），只有 `worker` 拿得到，`web` 容器拿不到（web 只讀 worker 寫好的 `state/auth_health.json` 顯示端點健康橫幅）。`TUNNEL_TOKEN` 屬於 gateway，不放這裡。不再有 OAuth token 與 token 檔。
 
 `deploy.sh` 是部署（CI 經 ssh 呼叫，也能在 host 上手動跑）、`push-images.sh` 是 Actions 不能跑時手動推映像（步驟 6）；其他檔案是**不用 Docker 時**的範本：systemd 單元、env 範本；`check_boundaries.py` 是模組依賴方向檢查（CI 也跑），與部署無關。
 
@@ -48,7 +48,7 @@ web 本身沒有登入，安全全靠前面的閘門。閘門的實作在 servic
 ```bash
 git clone https://github.com/Ponywen0819/newsletter-ops.git ~/newsletter-ops && cd ~/newsletter-ops
 cp .env.example .env && chmod 600 .env
-$EDITOR .env      # GMAIL_USER、GMAIL_APP_PASSWORD、NEWSLETTER_LLM_BASE_URL、NEWSLETTER_LLM_API_KEY
+$EDITOR .env      # NEWSLETTER_DATABASE_URL、NEWSLETTER_LLM_BASE_URL、NEWSLETTER_LLM_API_KEY
 ```
 
 LLM 端點用環境變數設定：`NEWSLETTER_LLM_BASE_URL`、`NEWSLETTER_LLM_MODEL`、`NEWSLETTER_LLM_API_KEY`（worker 呼叫本地模型用；預設值與設定見 [.env.example](../.env.example) 與 [llm/README.md](../packages/llm/README.md)「設定：環境變數」）。
@@ -68,7 +68,7 @@ docker compose up -d --build
 docker compose ps        # web、worker 要是 healthy；PORTS 欄是空的（8788 在 gateway 的 nginx 上）
 ```
 
-`.env` 缺 `GMAIL_USER`、`GMAIL_APP_PASSWORD`、`NEWSLETTER_DATABASE_URL` 任何一個，`docker compose` 會直接報錯並指出缺哪個；`gw-newsletter` 不存在時也會報錯（先部署 gateway）。
+`.env` 缺 `NEWSLETTER_DATABASE_URL` 或 `NEWSLETTER_LLM_API_KEY`，`docker compose` 會直接報錯並指出缺哪個；`gw-newsletter` 不存在時也會報錯（先部署 gateway）。
 
 **驗證 LLM 端點**（第一次、以及 `newsletter-write` exit 5 或端點換掉時）：`docker compose run --rm worker newsletter-llm --auth-check`
 （一次極小的呼叫：端點通、API 金鑰對，不跑晨報），見 [llm/README.md](../packages/llm/README.md)「失敗分類」。
@@ -91,14 +91,13 @@ docker compose ps        # web、worker 要是 healthy；PORTS 欄是空的（87
 | **未登入**：`curl -s -X POST -H 'Content-Type: application/json' -d '{}' https://news.example.com/api/feedback` | 同上，到不了 `newsletter-web`（它自己會回 400，看到 400 代表 Access 沒擋住） |
 | 登入後按一則的「有用」 | `docker compose exec web tail -n1 state/feedback.jsonl` 多一行 |
 | 裝成 PWA、離線、Access 逾時 | 照 [apps/web-ui/README.md](../apps/web-ui/README.md)「PWA」一節的「正式站驗收」表 |
-| `.env` 設了 `NEWSLETTER_BASE_URL` 後寄一封信，在手機點信裡的「👍 有用」連結 | 先經 Access 登入，再看到「確認標為 有用」頁；**這時 `feedback.jsonl` 還沒變**，按了確認才多一行 |
 | `docker network inspect newsletter-ops_be --format '{{range .Containers}}{{.Name}} {{end}}'` | 只有 worker 與 web 的容器 |
 | `docker compose run --rm worker newsletter-llm --auth-check` | 只驗證 LLM 端點（一次最小的呼叫，不跑晨報），通過才表示每天的排程跑得起來 |
 
 頁面上要有晨報可看，`reports/<date>.md` 得先存在：還沒到 08:00 的話，先手動跑一次（見下，會呼叫模型、用掉模型額度）。
 Access 登入逾時後按「有用」會顯示「儲存失敗」，重新整理頁面重新登入即可。
 
-**外部監控（建議）**：失敗通知是 worker 自己寄的，整台掛掉時不會有信。到 [healthchecks.io](https://healthchecks.io) 開一個 check
+**外部監控（建議）**：worker 不寄通知，失敗或整台掛掉要打開網頁才知道；想主動收到通知的話，到 [healthchecks.io](https://healthchecks.io) 開一個 check
 （週期 1 天、寬限 1～2 小時），把 ping 網址寫進 `.env` 的 `NEWSLETTER_HEARTBEAT_URL`，`docker compose up -d` 生效。說明見 [worker/README.md](../apps/worker/README.md)「heartbeat」。
 
 **5. 日常操作**
@@ -109,24 +108,32 @@ Access 登入逾時後按「有用」會顯示「儲存失敗」，重新整理�
 ```bash
 docker compose logs -f worker                  # 排程輸出：下次執行時間、開始、結束；失敗時附上 logs/ 的最後 20 行
 docker compose exec worker python -c "import urllib.request as u; print(u.urlopen('http://127.0.0.1:8790/status').read().decode())"   # 是否在跑、下次幾點、上次結果
-docker compose exec worker python -c "import urllib.request as u; print(u.urlopen(u.Request('http://127.0.0.1:8790/run', method='POST')).read().decode())"   # 立刻跑一次（記成 manual；執行中回 409）。網址加 ?from=write／render 就從那一步開始，例如寄信設定修好後用 ?from=render，不必重寫報告
+docker compose exec worker python -c "import urllib.request as u; print(u.urlopen(u.Request('http://127.0.0.1:8790/run', method='POST')).read().decode())"   # 立刻跑一次（記成 manual；執行中回 409）。網址加 ?from=write 就沿用今天抓好的新聞，只重寫報告
 docker compose exec web ls reports                # volume 裡的報告
 docker compose exec worker newsletter-metrics summary 14   # 最近 14 天每次執行的耗時、token、成本、結果（config 的 debug 要開）
-docker compose run --rm -e NEWSLETTER_DEBUG=1 -e NEWSLETTER_RUN_LABEL=test worker newsletter-write   # 只產報告、不寄信（要先有當日 curated JSON）
+docker compose run --rm -e NEWSLETTER_DEBUG=1 -e NEWSLETTER_RUN_LABEL=test worker newsletter-write   # 只產報告（要先有當日 curated JSON）
 deploy/deploy.sh v1.4.0                           # 手動部署某個版本（平常由 CI 做，見步驟 6）
 ```
 
 - 每天 08:00（`config/config.json` 的時區，`.env` 的 `NEWSLETTER_RUN_AT` 可改）。容器啟動時，今天過了時間卻還沒跑過（或上次跑到一半被停掉）就補跑一次；
-  只補同一天，跨日就算了。今天跑過但失敗了，30 分鐘後從失敗的那一步自動重跑**一次**（網路、來源暫時掛掉；寄信失敗不會重寫報告）；認證失效或額度用完不重跑（避免每次都燒一次），修好後用上面的 `/run` 補。
-  手動跑的也算「今天跑過」，所以 08:00 前手動跑完，08:00 就不會再寄一次。`docker stop` 會等執行中的步驟收尾（最多 2 分鐘）。
+  只補同一天，跨日就算了。今天跑過但失敗了，30 分鐘後從失敗的那一步自動重跑**一次**（網路、來源暫時掛掉）；認證失效或額度用完不重跑（避免每次都燒一次），修好後用上面的 `/run` 補。
+  手動跑的也算「今天跑過」，所以 08:00 前手動跑完，08:00 就不會再跑一次。`docker stop` 會等執行中的步驟收尾（最多 2 分鐘）。
 - 白天 13:00、18:00、23:00（`NEWSLETTER_ROUNDS`）各跑一輪 round：候選池與知識圖譜，會用模型額度；錯過超過兩小時的那輪不補。
 - 每天 07:30（`NEWSLETTER_AUTH_CHECK_AT`）worker 探測一次 LLM 端點（一次極小的呼叫），結果寫 `state/auth_health.json`，web 的 `/api/auth-health` 讀它。
 - `up -d --build` 只會重建有變動的容器；`web` 當掉或被重建時，gateway 靠 `gw-newsletter` 上的別名 `newsletter-web` 重新連上，不必另外處理（期間那個站台回 502）。
 - 兩個容器都以唯讀根目錄、`cap_drop: [ALL]`、`no-new-privileges` 執行，只有 volume、`/tmp`、`/home/app`（tmpfs，執行期的設定與 session 紀錄，重啟就清掉）可寫。要在容器裡臨時寫檔請寫 `/tmp`。
 
+<a id="release"></a>
+
 **6. 發行與部署（CI 推送，正式機不輪詢）**
 
-發行時在 `main` 打 `v*` tag（例如 `git tag v1.2.0 && git push origin v1.2.0`），[release.yml](../.github/workflows/release.yml) 會建一次兩個映像推到
+確認要部署後，在 repo 根目錄執行 `npm run release -- vX.Y.Z`（換成實際版本）。需要 Git 2.38+、uv、已登入的 gh（能查 runner、合併 PR 及讀 Actions）、origin 推送權限，以及「開發工具」的 `NEWSLETTER_PROD_SSH` 設定。使用 Podman 時設 `NEWSLETTER_PROD_RUNTIME=podman`。
+
+腳本檢查自架 runner 與版本，抓取最新的 `origin/develop` 和 `origin/main`，不切換本機分支。它開啟或沿用 `Release vX.Y.Z` PR，等 selftest 成功後按檢查過的 develop SHA 合併。確認 main 仍指向 PR 的合併 commit 且檔案樹相同，才建立並推送 annotated tag。部署完成後透過 SSH 唯讀檢查 web 和 worker 的映像版本、執行與健康狀態。
+
+中斷時保留 PR 標題，修好後重跑同一指令。已推送且符合合併 commit 的 tag 只續查部署，版本衝突會停止。若 Actions 失敗，先在該次執行重跑失敗的工作，腳本不會重推 tag。
+
+[release.yml](../.github/workflows/release.yml) 會建一次兩個映像推到
 `ghcr.io/ponywen0819/newsletter-ops-web` 與 `ghcr.io/ponywen0819/newsletter-ops-worker`，同一個映像打上 `v1.2.0`、`latest`、`sha-<commit>`，只建 `linux/arm64`。
 兩個都推上去後，接著呼叫 service-core 的共用部署 workflow（`Ponywen0819/service-core/.github/workflows/deploy.yml@main`，
 通用說明見 service-core 的 `deploy/README.md`）：ssh 到正式機執行這個 repo 的 [`deploy.sh`](deploy.sh) `v1.2.0`——
@@ -135,7 +142,7 @@ repo 切到那個 tag（compose 檔跟著版本走）、拉同一個版本的映
 `deploy.sh` 是 service-core 範本的這個專案版本（多了等 pipeline 鎖），跟著這個 repo 的 tag 走；ssh 那段只在 service-core 維護。
 
 `selftest` 只在 PR 跑，合併到 `main` 與打 tag 都不再重跑；**只合併不打 tag 不會出新映像，也不會部署**——正式機只在打 tag 時變動。
-workflow 都跑在自架 runner（標籤 `self-hosted, linux, x64`，Windows 主機上的 Docker 容器，見 service-core 的 `common/github-runner.yml`；和正式機同一個區網），不用 GitHub 的分鐘數；x64 上建 arm64 映像靠 QEMU，比較慢。
+workflow 都跑在自架 runner。selftest 與建置需要 `self-hosted, linux, x64, docker` 標籤，x64 上建 arm64 映像靠 QEMU。
 runner 關機時工作會排隊等它。repo 是公開的，fork 來的 PR 不會在 runner 上跑；deploy 只有 tag push 與手動觸發會跑。
 
 設定（一次）：
@@ -183,10 +190,10 @@ deploy/push-images.sh v1.2.0   # 版本 tag → :v1.2.0 與 :sha-<commit>
 
 一律從 `git archive` 的乾淨副本建，工作目錄有沒有修改都不影響。
 
-**7. 資料保存：只備份回饋**
+**7. 資料保存：不備份**
 
 生成物都在 volume `newsletter-data`（容器內 `/var/lib/newsletter`），換容器、換映像、`docker compose down` 都還在；
-**`docker compose down -v` 或 `docker volume rm` 才會刪掉**。只有 `state/feedback.jsonl` 每週日寄一份到 `NEWSLETTER_MAIL_TO`，決定見[根目錄 README](../README.md)「資料保存」。
+**`docker compose down -v` 或 `docker volume rm` 才會刪掉**。這些都不備份，決定見[根目錄 README](../README.md)「資料保存」。
 知識圖譜存在 Postgres（`NEWSLETTER_DATABASE_URL`），壞了或換資料庫可直接用 `newsletter-kg --rebuild` 從 `data/curated/` 重建。
 
 **8. 從自帶入口的舊版切換**
@@ -235,7 +242,7 @@ NEWSLETTER_DATABASE_URL="postgresql://<user>:<password>@<host>:5432/personal?opt
 |---|---|---|
 | 對外 | 經 service-core 的 gateway：Tunnel（Access）與區網／VPN 的 8788 | 18787（web 直接開）、18790（worker）對區網開放，沒有閘門、沒有登入 |
 | `/ops` | `http://<host 的 IP>:8788/ops`（閘門只放行私有來源、IP 形式的 Host） | `http://<IP>:18787/ops`（誰都能開） |
-| 排程 | 每天跑、補跑、驗端點、寄備份 | 全關（`NEWSLETTER_SCHEDULE=off`），只有 `POST /run` |
+| 排程 | 每天跑、補跑、驗端點 | 全關（`NEWSLETTER_SCHEDULE=off`），只有 `POST /run` |
 | 資料 | volume `newsletter-ops_newsletter-data` | volume `newsletter-ops-test_newsletter-data`（專案名不同，互不相干） |
 | metrics | `prod` | `test`（`NEWSLETTER_RUN_LABEL=test`） |
 | 映像 | GHCR | 在那台機器上建（`localhost/…:test`） |
@@ -248,7 +255,7 @@ NEWSLETTER_DATABASE_URL="postgresql://<user>:<password>@<host>:5432/personal?opt
 
 - 測試機上要有 `gw-newsletter` 網路：部署一份 service-core 的 gateway，或只驗容器、不需要入口時手動 `docker network create gw-newsletter`（這時從外面連不到 web）。
   要連 Tunnel 的話另建一個 Tunnel 與 Access Application（例如 `news-preview.example.com`），**不要用正式區的 token**：同一個 Tunnel 的連線會被兩邊分走。
-- `.env` 的 Gmail 可以填自己，或先不跑排程：設 `NEWSLETTER_RUN_AT` 到一個不會碰到的時間，要跑時 `docker compose exec worker …`／`POST /run`（worker 不 publish，只能從容器內打）。
+- 先不跑排程的話，設 `NEWSLETTER_RUN_AT` 到一個不會碰到的時間，要跑時 `docker compose exec worker …`／`POST /run`（worker 不 publish，只能從容器內打）。
 - 測試區（18787、18790）可以同時開著。
 
 ### Windows（Podman）
@@ -266,8 +273,6 @@ New-NetFirewallRule -DisplayName "newsletter-ops test" -Direction Inbound -Proto
 
 - repo 的 `.gitattributes` 讓 `*.sh` 保持 LF；clone 之前就改過 `core.autocrlf` 也沒關係。
 - LLM 端點：在這台機器的 repo 根 `.env` 設 `NEWSLETTER_LLM_BASE_URL`、`NEWSLETTER_LLM_MODEL`、`NEWSLETTER_LLM_API_KEY`（見 [.env.example](../.env.example)）。可以和正式區用不同的端點或金鑰，這邊改了不影響正式區。
-- 信預設不寄：寫成 volume 的 `logs/outbox/*.eml`（`NEWSLETTER_MAIL_OUTBOX=logs/outbox`），用 `npm run devtools -- outbox` 取回來看。
-  要真的寄，在 repo 根的 `.env` 設 `GMAIL_USER`、`GMAIL_APP_PASSWORD`（`NEWSLETTER_MAIL_TO` 預設寄給自己），並加一行 `NEWSLETTER_MAIL_OUTBOX=`（空的）。
 - 跑一次：`curl.exe -X POST http://<這台的 IP>:18790/run`，或 `?from=write` 只重寫報告；`GET /status` 看進度。
 - 更新：`git pull` 後再跑一次 `up -d --build`。區網連不到時，先在這台用 `localhost:18787` 試，再查防火牆與網路設定檔是不是「私人」。
 
@@ -279,10 +284,8 @@ New-NetFirewallRule -DisplayName "newsletter-ops test" -Direction Inbound -Proto
 |---|---|
 | `snapshot` | 正式區的報告、curated、知識圖譜、回饋複製到測試區（`--to-local` 改成本機）；快照留在 `.devtools/snapshots/`，`--from <檔>` 可以重複匯入 |
 | `compare <日期>` | 測試區用正式區那天的 curated 重寫報告，和正式區那份比主旨、頭條、各段收了哪幾則；逐行比較存成 `.devtools/compare/<日期>.html`。改規則、提示或篩選後先在這裡看差異。會用模型額度；`--no-run` 只比較不重寫 |
-| `outbox` | 測試區「寄出」的信（見上面 Windows 一節）存成 `.devtools/outbox/*.html`，瀏覽器直接開 |
 | `seed` | 本機開發用的三天範例資料（[`sample-data/`](sample-data)，虛構內容），日期平移到今天，接著 `npm run dev` 就有東西看；也可以 `npm run seed` |
 | `status` | 兩區的 worker 狀態、最近一次執行、報告與回饋數 |
-| `restore-feedback <檔>` | 回饋備份信的附件還原到測試區（或 `--to-local`）：先檢查每一列、和最新快照比少了幾則，寫入後再比對內容。定期做一次，確認備份真的能用 |
 
 設定放在 repo 根的 `.env`（compose 不會讀這幾個）或環境變數：
 
@@ -298,7 +301,7 @@ NEWSLETTER_PROD_SSH=me@home-host      # 正式機；用 ~/.ssh/config 的別名�
 - **對正式區只讀**：打包時拿 pipeline 鎖（每日流程在跑就 exit 75，等它跑完再試），回饋、知識圖譜也各自拿鎖；知識圖譜以唯讀連線從 Postgres 匯出成快照裡的 `state/kg.json`，匯入端載入目標 Postgres（目標要設 `NEWSLETTER_DATABASE_URL`，沒設會略過 KG 並提醒；舊版含 `state/kg.sqlite` 的快照匯入時會略過該檔並提示改用 `newsletter-kg --import-sqlite`）。
 - **不搬的**：`auth_health.json`、`last_job.json`、`logs/`、`data/raw/`。
   測試區的這些目錄（`reports/`、`data/curated|kg|search/`）會變成和正式區一模一樣：測試區自己多出來的報告會被刪掉。
-- 快照、比較結果、取回的信都在 `.devtools/`，不進版控；快照裡有真實的回饋，不要外流。
+- 快照、比較結果都在 `.devtools/`，不進版控；快照裡有真實的回饋，不要外流。
 - `compare` 經 worker 的 `POST /job?kind=rewrite&date=YYYY-MM-DD` 重寫，這個工作只有測試區（`NEWSLETTER_SCHEDULE=off`）接受，正式區回 403。
 
 ## 不用 Docker：systemd
@@ -323,7 +326,7 @@ uv run --project apps/worker newsletter-collect --list-sources                 #
 mkdir -p ~/.config/newsletter-ops
 cp ~/newsletter-ops/deploy/newsletter.env.example ~/.config/newsletter-ops/env
 chmod 600 ~/.config/newsletter-ops/env
-$EDITOR ~/.config/newsletter-ops/env   # GMAIL_USER、GMAIL_APP_PASSWORD；systemd 的 EnvironmentFile 語法，值含空格要加引號、不支援 $VAR
+$EDITOR ~/.config/newsletter-ops/env   # NEWSLETTER_DATABASE_URL、NEWSLETTER_LLM_*；systemd 的 EnvironmentFile 語法，值含空格要加引號、不支援 $VAR
 ```
 
 只有 worker service 會載入這個檔；web service 不載入，網頁程序拿不到這些機密（含 LLM 端點金鑰 `NEWSLETTER_LLM_API_KEY`）。
@@ -342,10 +345,10 @@ sudo loginctl enable-linger "$USER"   # 沒登入也持續執行，開機自動�
 - 設定 LLM 端點：在 `~/.config/newsletter-ops/env` 設 `NEWSLETTER_LLM_BASE_URL`、`NEWSLETTER_LLM_MODEL`、`NEWSLETTER_LLM_API_KEY`（見 [llm/README.md](../packages/llm/README.md)「設定：環境變數」）；systemd 的 `EnvironmentFile` 會載入，改完 `systemctl --user restart newsletter-worker`。端點沒設定的話排程會以 exit 2 結束。
 - worker 和 Docker 版是同一個程式，排程、補跑、`/status`、`/run` 的行為見上面步驟 5；`/status`、`/run` 只綁 `127.0.0.1:8790`。
 - 看 web：`journalctl --user -u newsletter-web -f`；看排程：`journalctl --user -u newsletter-worker -f`（下次執行時間、開始、結束），細節在 `logs/<YYYY-MM>.log`。
-- 手動跑一次：`curl -X POST http://127.0.0.1:8790/run`（會真的呼叫模型並寄信，約數分鐘、用掉模型額度）；結果看 `curl -s http://127.0.0.1:8790/status` 的 `last`。
+- 手動跑一次：`curl -X POST http://127.0.0.1:8790/run`（會真的呼叫模型，約數分鐘、用掉模型額度）；結果看 `curl -s http://127.0.0.1:8790/status` 的 `last`。
 - 更新（`interests.md`、`config/`、程式等被追蹤的檔案）：
-  `git -C ~/newsletter-ops pull && (cd ~/newsletter-ops && uv sync --locked --project apps/worker && uv sync --locked --project apps/web-server && cd apps/web-ui && npm ci && npm run build) && systemctl --user restart newsletter-web newsletter-worker`。
-  （前端沒變動時，`npm ci && npm run build` 可以省略。）`restart` 會等執行中的每日流程收尾（最多 2 分鐘）。
+  `git -C ~/newsletter-ops pull && (cd ~/newsletter-ops && uv sync --locked --inexact --project apps/worker && uv sync --locked --project apps/web-server && cd apps/web-ui && npm ci && npm run build) && systemctl --user restart newsletter-web newsletter-worker`。
+  （`--inexact` 保留另外裝的 hermes-agent 與 ddgs。前端沒變動時，`npm ci && npm run build` 可以省略。）`restart` 會等執行中的每日流程收尾（最多 2 分鐘）。
 
 **4. 驗收**
 

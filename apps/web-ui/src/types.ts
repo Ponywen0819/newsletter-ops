@@ -32,7 +32,7 @@ export interface Report {
   sources: { title: string; url: string }[]
 }
 
-/** GET /api/feedback/<uid>：email 連結的確認頁要顯示的資料 */
+/** GET /api/feedback/<uid>：補送離線回饋前比對伺服器目前的標記 */
 export interface FeedbackTarget {
   uid: string
   /** 含這則的最新一份晨報 */
@@ -85,7 +85,7 @@ export interface RunRecord {
   /** 還在跑時是 null */
   finished_at: string | null
   exit_code: number | null
-  /** 失敗的那一步：collect / write / render / send */
+  /** 失敗的那一步：collect / write（舊紀錄另有 render / send） */
   step: string | null
 }
 
@@ -237,7 +237,7 @@ export interface KgEntities {
 /* ---------- /ops 維運 ---------- */
 
 export type OpsKind = 'run' | 'kg-rebuild' | 'sources-check' | 'rewrite' | 'round' // rewrite：測試區由 devtools compare 發起；round：排程。頁面不提供這兩個的按鈕
-export type RunStep = 'collect' | 'write' | 'render' | 'send'
+export type RunStep = 'collect' | 'write'
 
 export interface OpsCurrent {
   kind: OpsKind

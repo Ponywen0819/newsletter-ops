@@ -1,16 +1,15 @@
 [project]
 name = "newsletter-worker"
 version = "0.1.0"
-description = "newsletter-ops 網頁以外的常駐服務：每日流程（蒐集 → 寫報告 → render → 寄信）的編排與排程"
+description = "newsletter-ops 網頁以外的常駐服務：每日流程（蒐集 → 寫報告）的編排與排程"
 requires-python = ">=3.10"
-# 純標準庫。四個步驟都用 `python -m` 另開程序跑，所以不 import collect／writer／notify，但執行時它們都得裝著（所以宣告依賴）。
+# 純標準庫。兩個步驟都用 `python -m` 另開程序跑，所以不 import collect／writer，但執行時它們都得裝著（所以宣告依賴）。
 # 站在依賴圖最上層：沒有任何成員可以依賴它（deploy/check_boundaries.py 會檢查）。
 dependencies = [
     "newsletter-shared",
     "newsletter-collect",
     "newsletter-writer",
     "newsletter-ask",
-    "newsletter-notify",
 ]
 
 [project.scripts]
@@ -21,7 +20,6 @@ newsletter-shared = { path = "../../packages/shared", editable = true }
 newsletter-collect = { path = "../../packages/collect", editable = true }
 newsletter-writer = { path = "../../packages/writer", editable = true }
 newsletter-ask = { path = "../../packages/ask", editable = true }
-newsletter-notify = { path = "../../packages/notify", editable = true }
 
 [build-system]
 requires = ["uv_build>=0.11.13,<0.12"]

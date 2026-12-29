@@ -1,4 +1,4 @@
-"""假的四步與共用的小工具；SIGTERM 測試的子程序也 import 這裡。"""
+"""假的兩步與共用的小工具；SIGTERM 測試的子程序也 import 這裡。"""
 from __future__ import annotations
 
 import contextlib
@@ -16,15 +16,12 @@ TPE = ZoneInfo("Asia/Taipei")
 AT = time(8, 0)
 CHECK_AT = time(7, 30)
 
-# 記下收到的參數與 stdin，依 FAKE_FAIL=<步驟>:<exit code、kill、hang 或 stubborn> 失敗
+# 記下收到的參數，依 FAKE_FAIL=<步驟>:<exit code、kill、hang 或 stubborn> 失敗
 FAKE_STEP = '''import os, sys, time
 name = "NAME"
 out = os.environ["FAKE_OUT"]
-data = sys.stdin.read() if name == "send" else ""
-open(f"{out}/{name}", "w").write(" ".join(sys.argv[1:]) + "|" + data)
+open(f"{out}/{name}", "w").write(" ".join(sys.argv[1:]))
 print(name, "stderr", file=sys.stderr)
-if name == "render":
-    print('{"subject": "s"}')
 fail = os.environ.get("FAKE_FAIL", "").split(":")
 if fail[0] == name:
     if fail[1] == "kill":
@@ -41,7 +38,7 @@ if fail[0] == name:
 
 @contextlib.contextmanager
 def fake_steps(tmp: Path) -> Iterator[None]:
-    """四步換成假步驟，鎖與紀錄放進 tmp。"""
+    """兩步換成假步驟，鎖與紀錄放進 tmp。"""
     saved, env = (daily.MODULES, daily.LOCK, daily.RECORD, daily.TIMEOUTS, daily.KILL_AFTER), dict(os.environ)
     for name in daily.MODULES:
         (tmp / f"fake_{name}.py").write_text(FAKE_STEP.replace("NAME", name), encoding="utf-8")
@@ -71,12 +68,10 @@ def tpe(s: str) -> datetime:
 
 
 def service_for(tmp: Path, at: time, check_at: time = CHECK_AT) -> Service:
-    """假的 LLM 端點檢查、通知、heartbeat：記下呼叫，不跑子程序、不寄信。"""
+    """假的 LLM 端點檢查、heartbeat：記下呼叫，不跑子程序。"""
     service = Service(at, TPE, check_at, tmp / "logs", tmp / "state" / "auth_health.json")
     service.checks = []  # type: ignore[attr-defined]
     service.checker = lambda: service.checks.append(1) or {"ok": True, "kind": "ok", "message": ""}  # type: ignore[attr-defined]
-    service.notices = []  # type: ignore[attr-defined]
-    service.notifier = service.notices.append  # type: ignore[attr-defined]
     service.beats = []  # type: ignore[attr-defined]
     service.beat = service.beats.append  # type: ignore[attr-defined]
     return service

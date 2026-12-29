@@ -43,7 +43,6 @@ COPY packages/shared/pyproject.toml ./packages/shared/
 COPY packages/llm/pyproject.toml ./packages/llm/
 COPY packages/collect/pyproject.toml ./packages/collect/
 COPY packages/writer/pyproject.toml ./packages/writer/
-COPY packages/notify/pyproject.toml ./packages/notify/
 COPY packages/ask/pyproject.toml ./packages/ask/
 COPY apps/worker/pyproject.toml apps/worker/uv.lock ./apps/worker/
 RUN UV_PROJECT_ENVIRONMENT=/opt/worker uv sync --locked --no-dev --no-editable --no-install-project --no-install-local \
@@ -90,5 +89,7 @@ COPY --from=build-worker /opt/hermes-agent /opt/hermes-agent
 COPY --chown=app:app packages/writer/prompts ./packages/writer/prompts
 # read_only: true 容器的 /home/app 不可寫；把 hermes-agent 狀態目錄導到 tmpfs (/tmp)
 ENV PATH="/opt/worker/bin:${PATH}" HERMES_HOME="/tmp/hermes"
+# 載入不了 Hermes 或讀不到寫作規則時，讓建置直接失敗
+RUN --mount=type=tmpfs,target=/tmp python -c "import ddgs; from newsletter_llm.hermes_backend import _load; from newsletter_writer.write import load_skill_prompt; _load(); assert load_skill_prompt().strip()"
 CMD ["worker", "--host", "0.0.0.0", "--port", "8790"]
 COPY --chown=app:app config ./config

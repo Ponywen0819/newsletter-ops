@@ -75,12 +75,12 @@ describe('/ops', () => {
     expect(await screen.findByText('已開始')).toBeInTheDocument()
     expect(opsCalls(net).find((c) => c.method === 'POST')!.body).toEqual({ kind: 'run', from: 'write' })
 
-    // 改從排版開始：不重寫報告，確認文字也不同
-    await userEvent.selectOptions(select, 'render')
+    // 改從頭開始
+    await userEvent.selectOptions(select, 'collect')
     await userEvent.click(screen.getByRole('button', { name: '執行每日流程' }))
-    expect(confirm.mock.calls[1]![0]).toContain('今天已經寫好的報告')
+    expect(confirm.mock.calls[1]![0]).toContain('蒐集新聞')
     await waitFor(() => expect(opsCalls(net).filter((c) => c.method === 'POST')).toHaveLength(2))
-    expect(opsCalls(net).filter((c) => c.method === 'POST')[1]!.body).toEqual({ kind: 'run', from: 'render' })
+    expect(opsCalls(net).filter((c) => c.method === 'POST')[1]!.body).toEqual({ kind: 'run', from: 'collect' })
   })
 
   it('取消確認就不送；重建知識圖譜與試抓來源各自的 kind', async () => {

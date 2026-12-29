@@ -28,7 +28,7 @@ uv run --project apps/web-server newsletter-web               # 晨報網頁，�
 `state/feedback.jsonl`（欄位同 shared 的 `feedback.py`，同一則以最後一筆為準），不必再跑 `newsletter-feedback`。
 
 - 只有兩級：有用 = `+`、沒用 = `-`。再按一次同一顆＝取消（寫成 `mark: ""`），按另一顆＝覆蓋。
-- 只有主要新聞（標題段落＋清單）有按鈕，「其餘收錄」那種整張單行清單沒有（由 shared 的 `report_data.py` 的 `votable` 決定，網頁與 email 一致）。
+- 只有主要新聞（標題段落＋清單）有按鈕，「其餘收錄」那種整張單行清單沒有（由 shared 的 `report_data.py` 的 `votable` 決定）。
   併了多篇文章的新聞（報告裡連著好幾行 mark，每篇一個 uid）只有一組按鈕，按下去對每篇各記一筆。
 - 頁面的標記狀態只看 `feedback.jsonl`；還留在 Markdown 裡、尚未用 `newsletter-feedback` 收集的標記不會顯示，先跑一次 `newsletter-feedback` 匯入即可。
 - 網頁與 `newsletter-feedback` 可以同時跑，見 [shared/README.md](../../packages/shared/README.md)「回饋標記」。
@@ -65,7 +65,7 @@ API 都是 JSON，型別見 `apps/web-ui/src/types.ts`：
 | `GET /api/asks?date=YYYY-MM-DD` | `{date, asks: [{id, at, question, quote, uids, status, kind?, answer, blocks, sources}]}` | 讀取指定日期的追問紀錄（`state/asks.jsonl`），答案以 `report_data.parse_markdown` 解析；缺 `date` 或格式錯誤 400 |
 | `GET /api/search?q=` | `{q, results: [{date, text}], truncated}` | 所有晨報裡含 `q` 的行（不分大小寫，去掉 Markdown 與 mark；空白分開的多個詞要都有），新到舊最多 50 筆；`q` 最多 100 字 |
 | `GET /api/reports/<date>` | `{date, report, marks, flags, prev, next}` | `report` 是 `report_data.parse_report()` 的結構；`flags` 是標了事實有誤的 uid（`{uid: "wrong"}`）；`prev`／`next` 是前一份（更舊）／下一份（更新）的日期，沒有是 null |
-| `GET /api/feedback/<uid>` | `{uid, date, title, mark}` | email 確認頁用，只讀 |
+| `GET /api/feedback/<uid>` | `{uid, date, title, mark}` | 前端補送離線回饋前比對用，只讀 |
 | `POST /api/feedback` | `{uid, mark}` | 有用／沒用 |
 | `POST /api/kg-flag` | `{uid, flag}` | 事實有誤（`wrong`）、確認可信（`trusted`，不被自動判定失效）或取消（`""`）；一則只有一個判定，以最後一筆為準；只收出現在某份晨報裡的 uid |
 | `GET /api/kg/item/<uid>[,<uid>…]?depth=1\|2` | `{uids, items, depth, seeds, events, links, flags, truncated}` | 知識圖譜：以這幾則（最多 10 則）的事件為中心，沿關係往外 `depth` 層。`items` 是這幾則本身（`uid, date, title, url, source, report`），`seeds` 是它們的事件 id |
@@ -73,7 +73,7 @@ API 都是 JSON，型別見 `apps/web-ui/src/types.ts`：
 | `GET /api/kg/entities?q=` | `{q, available, since, entities: [{key, name, type, count, last}]}` | `q` 空白＝近 30 天最常出現的 30 個；否則 key 含 `norm(q)` 的實體（不限日期，最多 50 個），事件多的在前。還沒建過 KG 時 `available` 是 false |
 | `GET /api/auth-health` | `{state, kind, checked_at}` | LLM 端點健康狀態，所有人可讀 |
 | `GET /api/ops` | `{worker, job, log, last_run}` | 維運頁。`worker` 是 worker 的 `GET /status`（`scheduled, run_at, next_run_at, state, current`，有提供時另含 `rounds, switches, run_at_default, rounds_default`）加上 `online`；連不上時只有 `{online: false}`。`job` 是 `state/last_job.json`（最近一次手動執行：`id, kind, from, requested_at, started_at, finished_at, exit_code, log, offset`），`log` 是它的輸出最後 80 行（只讀 `logs/` 底下），`last_run` 是 `state/last_run.json` |
-| `POST /api/ops/request` | `{started_at, id}` | 轉給 worker：`{kind: "run", from?: collect\|write\|render\|send}` → `POST /run?from=`；`{kind: "kg-rebuild"}`、`{kind: "sources-check"}` → `POST /job?kind=`。連不上 worker 503；worker 正在跑 409（原因照轉）；不合法 400，不會轉過去 |
+| `POST /api/ops/request` | `{started_at, id}` | 轉給 worker：`{kind: "run", from?: collect\|write}` → `POST /run?from=`；`{kind: "kg-rebuild"}`、`{kind: "sources-check"}` → `POST /job?kind=`。連不上 worker 503；worker 正在跑 409（原因照轉）；不合法 400，不會轉過去 |
 | `POST /api/ops/schedule` | `{switches, run_at, rounds}` | 轉給 worker 的 `POST /schedule`：`{daily?: bool, rounds?: bool, daily_at?: "HH:MM"\|null, rounds_at?: ["HH:MM", ...]\|null}`（至少一個）切換排程開關或修改時間（`null` 恢復預設）。連不上 worker 503；測試區 403（原因照轉）；不合法 400，不會轉過去 |
 | `GET /api/ops/metrics?days=7\|14\|30\|90[&all=1]` | `{days, all, debug, runs}` | `newsletter-metrics summary` 的網頁版：`logs/metrics/*.jsonl` 依執行切開，新到舊；每次是 `{date, time, label, trigger, result, seconds, tokens, turns, usd, items}`。預設只算 `prod` 標籤，`all=1` 連測試與維運工作（`ops`）一起。`debug` 是 config 的開關（關著不會有新紀錄） |
 | `GET /api/ops/config` | `{config, sources, interests}` | 唯讀的 `config/config.json`、`config/sources.d/*.json`（每檔 `{file, topic, label, defaults, feeds}`，壞掉的檔是 `{file, error}`）、`config/interests.md` |
@@ -86,7 +86,6 @@ API 都是 JSON，型別見 `apps/web-ui/src/types.ts`：
 - **讀檔快取**（`reports.py` 的 `FileCache`）：晨報的解析結果（最近 40 份）、列表與搜尋用的頭條與純文字行（全部）、`feedback.jsonl`、`kg_flags.jsonl`、curated 的回饋欄位（不含原文）都留在記憶體，
   以檔案的大小＋修改時間判斷要不要重讀，所以直接改檔、append 標記都會立刻反映；多個請求同時進來各自讀一次也無妨（多執行緒共用，有鎖）。
 - 頁面路由（清單見 [ui/README.md](../web-ui/README.md)）回 `index.html`，不認得的路徑回 404 的 `index.html`；新增前端路由時，`server.py` 的 `SPA_ROUTES` 要同步。
-- `/feedback/<uid>?v=…` 是 email 連結進來的確認頁：GET 只顯示確認頁（`GET /api/feedback/<uid>` 純讀取），按了確認才 `POST /api/feedback`。記下之後（或原本就是這個標記）頁面上可以直接改成另一個或取消，不必回信件。email 端見 [notify/README.md](../../packages/notify/README.md)。
 
 ## 測試
 

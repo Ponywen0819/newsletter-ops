@@ -1,7 +1,7 @@
 # ask
 
 晨報追問：針對晨報內容、選取引文與網路新查資料回答讀者問題，以 JSONL 串流輸出事件並記錄問答歷史。
-依賴 [shared](../shared/README.md)、[llm](../llm/README.md)，不依賴 `collect`、`writer`、`notify`。專案全貌見[根目錄 README](../../README.md)。
+依賴 [shared](../shared/README.md)、[llm](../llm/README.md)，不依賴 `collect`、`writer`。專案全貌見[根目錄 README](../../README.md)。
 
 ```
 src/newsletter_ask/

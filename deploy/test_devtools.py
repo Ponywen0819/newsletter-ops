@@ -7,7 +7,6 @@ import sys
 import tarfile
 import threading
 from datetime import date
-from email.message import EmailMessage
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -16,7 +15,7 @@ import pytest
 sys.path.insert(0, str(Path(__file__).parent))
 import devtools
 from devtools import (
-    BOOT, DevError, Target, check_feedback, compare_reports, eml_to_html, export_snapshot, format_status,
+    BOOT, DevError, Target, compare_reports, export_snapshot, format_status,
     import_snapshot, load_env, remote_code, sample_files, shift_dates, snapshot_members, stdin_payload,
 )
 
@@ -327,55 +326,6 @@ def test_sample_data_and_seed(tmp_path):
     with pytest.raises(DevError, match="--force"):
         devtools.cmd_seed(args, {})
     assert devtools.cmd_seed(SimpleNamespace(root=str(tmp_path), keep_dates=False, force=True), {}) == 0
-
-
-def test_check_feedback():
-    good = (f'{{"uid": "{UID}", "mark": "+", "collected_at": "2026-11-01T00:00:00Z"}}\n\n'
-            f'{{"uid": "{UID}", "mark": ""}}\n{{"uid": "{UID2}", "mark": "-", "collected_at": "2026-11-03"}}\n')
-    stats, errors = check_feedback(good.encode())
-    assert not errors and (stats["rows"], stats["uids"], stats["first"], stats["last"]) == (3, 2, "2026-11-01", "2026-11-03")
-    _, errors = check_feedback(b'not json\n{"uid": "short", "mark": "+"}\n')
-    assert len(errors) == 2 and "第 1 列" in errors[0] and "第 2 列" in errors[1]
-    assert check_feedback(b"")[1] == ["一列都沒有"] and check_feedback(b"\xff")[1][0].startswith("不是 UTF-8")
-
-
-def test_cmd_restore_feedback_to_local(tmp_path, monkeypatch, capsys):
-    monkeypatch.delenv("NEWSLETTER_DATABASE_URL", raising=False)
-    monkeypatch.setattr(devtools, "WORK", tmp_path / "work")
-    prod = tmp_path / "prod"
-    make_prod(prod)
-    (prod / "state" / "feedback.jsonl").write_text(
-        f'{{"uid": "{UID}", "mark": "+"}}\n{{"uid": "{UID2}", "mark": "-"}}\n', encoding="utf-8")
-    (tmp_path / "work" / "snapshots").mkdir(parents=True)
-    (tmp_path / "work" / "snapshots" / "prod-1.tar.gz").write_bytes(export(prod))
-    backup = tmp_path / "feedback-2026-11-01.jsonl"
-    backup.write_text(f'{{"uid": "{UID}", "mark": "+", "collected_at": "2026-11-01"}}\n', encoding="utf-8")
-    local = tmp_path / "local"
-    (local / "reports").mkdir(parents=True)
-    (local / "reports" / "x.md").write_text("不動", encoding="utf-8")
-    args = SimpleNamespace(file=str(backup), to_local=True, root=str(local))
-    assert devtools.cmd_restore_feedback(args, {}) == 0
-    out = capsys.readouterr().out
-    assert "備份少了 1 則" in out and "內容和備份一致" in out
-    assert (local / "state" / "feedback.jsonl").read_bytes() == backup.read_bytes() and (local / "reports" / "x.md").exists()
-    backup.write_text("壞掉\n", encoding="utf-8")
-    with pytest.raises(DevError, match="不還原"):
-        devtools.cmd_restore_feedback(args, {})
-
-
-def test_eml_to_html():
-    msg = EmailMessage()
-    msg["Subject"], msg["From"], msg["To"] = "主旨 <x>", "a@x", "b@x"
-    msg.set_content("純文字")
-    msg.add_alternative("<p>HTML 內容</p>", subtype="html")
-    page = eml_to_html(msg.as_bytes())
-    assert "主旨 &lt;x&gt;" in page and "<p>HTML 內容</p>" in page
-    notice = EmailMessage()
-    notice["Subject"] = "通知"
-    notice.set_content("a < b")
-    notice.add_attachment(b"x", maintype="application", subtype="octet-stream", filename="feedback.jsonl")
-    page = eml_to_html(notice.as_bytes())
-    assert "<pre>a &lt; b" in page and "feedback.jsonl" in page
 
 
 def test_format_status():

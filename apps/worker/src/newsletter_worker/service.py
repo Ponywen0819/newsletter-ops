@@ -9,11 +9,11 @@
 今天成功就等明天；失敗（端點驗證失敗、限速、被停止以外）過 RETRY_AFTER 從失敗的那步自動重跑一次，trigger 記 retry，重跑也失敗就等明天。
 端點檢查只看 auth_health.json 的時間：今天排定時間之後驗過（web 的 /auth 測試也算）就不再驗。
 白天的 NEWSLETTER_ROUNDS（預設 13:00,18:00,23:00，空字串＝關掉）各跑一輪 round 工作：抓新聞進候選池、補原文、萃取進知識圖譜，
-給下一份晨報用；不寫報告、不寄信。錯過超過 ROUND_GRACE 的那輪就不補（下一輪會一起抓）。
-NEWSLETTER_SCHEDULE=off（測試區）：不排程、不補跑、不驗端點、不寄備份，只接受 POST /run 與 POST /job。
+給下一份晨報用；不寫報告。錯過超過 ROUND_GRACE 的那輪就不補（下一輪會一起抓）。
+NEWSLETTER_SCHEDULE=off（測試區）：不排程、不補跑、不驗端點，只接受 POST /run 與 POST /job。
 執行期的排程設定（state/schedule.json）：POST /schedule 可分別暫停 daily（每日流程）與 rounds（白天累積），
 也能覆寫每日執行時間（daily_at）與白天累積時間點（rounds_at），重啟後照舊（NEWSLETTER_RUN_AT／NEWSLETTER_ROUNDS 變成預設，被覆寫後要改回預設才會再吃環境變數）；
-關著時不跑、不寄失敗通知，重新打開或改到今天已過的時間都不補跑；端點檢查與備份不受影響；測試區回 403。
+關著時不跑，重新打開或改到今天已過的時間都不補跑；端點檢查不受影響；測試區回 403。
 手動的執行（POST /run、POST /job）記在 state/last_job.json：web 的維運頁（/ops）經 HTTP 呼叫這裡，讀這個檔顯示結果與 log。
 """
 from __future__ import annotations
@@ -145,65 +145,7 @@ def say(message: str) -> None:
     print(f"[worker] {datetime.now(daily.TZ):%Y-%m-%d %H:%M:%S} {message}", flush=True)
 
 
-STEP_LABEL = {"collect": "蒐集新聞", "write": "撰寫報告", "render": "排版", "send": "寄信"}
-EXIT_HINT = {5: "LLM 端點驗證失敗：檢查 NEWSLETTER_LLM_API_KEY 與端點設定（見 deploy/newsletter.env.example）",
-             6: "模型伺服器限速／過載：稍後自動再跑", daily.EXIT_TIMEOUT: "超過時限被停掉"}
-
-
-RUN_COMMAND = ("docker compose exec worker python -c \"import urllib.request as u; "
-               "print(u.urlopen(u.Request('http://127.0.0.1:8790/run{query}', method='POST')).read().decode())\"")
-
-
-def failure_notice(code: int, record: dict | None, tail: list[str], retried: bool) -> dict:
-    """失敗通知信的 {subject, text}：今天不會再自動重跑時才寄。"""
-    rec = record or {}
-    step = STEP_LABEL.get(rec.get("step") or "", rec.get("step") or "?")
-    why = EXIT_HINT.get(code, "")
-    lines = [f"今天（{rec.get('date', '?')}）的晨報沒有寄出：在「{step}」這步失敗，exit {code}。"]
-    if why:
-        lines.append(why + "。")
-    lines.append("已經自動重跑過一次，今天不會再試；修好後用 worker 的 POST /run 補跑。" if retried else
-                 "這種失敗重跑也沒用，今天不會自動重跑；修好後用 worker 的 POST /run 補跑。")
-    first = daily.resume_from(rec.get("step"))
-    query = "" if first == "collect" else f"?from={first}"  # 前面的步驟今天已經有產出，不用重來
-    lines += ["", f"Docker 部署的補跑（從「{STEP_LABEL[first]}」開始；在專案目錄執行，systemd 版見 deploy/README.md）：",
-              RUN_COMMAND.format(query=query)]
-    lines += ["", f"log 最後 {len(tail)} 行：", *tail]
-    return {"subject": f"晨報失敗 {rec.get('date', '')}：{step}（exit {code}）", "text": "\n".join(lines) + "\n"}
-
-
-def send_notice(notice: dict) -> bool:
-    """另開程序寄（worker 不 import notify）；寄不出去只記 log。"""
-    try:
-        proc = subprocess.run([sys.executable, "-m", "newsletter_notify.send_email", "--notice"], cwd=ROOT,
-                              input=json.dumps(notice, ensure_ascii=False), encoding="utf-8",
-                              env={**os.environ, "PYTHONUTF8": "1"},  # 子程序也用 UTF-8 讀 stdin（Windows 預設是系統編碼）
-                              capture_output=True, timeout=120, check=False)
-        ok = proc.returncode == 0
-        detail = proc.stderr.strip().splitlines()[-1:] if not ok else []
-    except (OSError, subprocess.TimeoutExpired) as exc:
-        ok, detail = False, [str(exc)]
-    say(f"已寄：{notice['subject']}" if ok else f"通知寄不出去（{notice['subject']}）：{' '.join(detail)}")
-    return ok
-
-
 HEARTBEAT_ENV = "NEWSLETTER_HEARTBEAT_URL"
-BACKUP_WEEKDAY = 6  # 週日
-
-
-def backup_notice(src: Path, copy: Path, date: str) -> dict | None:
-    """state/feedback.jsonl 的備份信（在鎖內複製一份再附上）；沒有回饋就 None。
-    ponytail: 整個檔案當附件，Gmail 上限 25 MB；一則約 300 bytes，要很多年才會碰到，到時再壓縮。"""
-    if not src.exists():
-        return None
-    with lock.locked(src):
-        data = src.read_bytes()
-    atomic.write_text(copy, data.decode("utf-8"))
-    rows = data.count(b"\n")
-    return {"subject": f"newsletter 回饋備份 {date}（{rows} 列）",
-            "text": f"附件是 state/feedback.jsonl（{rows} 列），每週日寄一次。\n"
-                    "還原：把附件放回 volume 的 state/feedback.jsonl（容器裡是 /var/lib/newsletter/state/）。\n",
-            "attachments": [{"path": str(copy), "filename": f"feedback-{date}.jsonl"}]}
 
 
 def heartbeat(ok: bool) -> None:
@@ -264,10 +206,8 @@ class Service:
         self.round_slot: str | None = None  # 已經跑過（或開始了）的那輪
         self.health = health or auth_health.health_path()
         self.checker = auth_health.run_check
-        self.notifier = send_notice
         self.beat = heartbeat
         self.state = self.health.parent
-        self.backed_up: str | None = None  # 這週寄過備份了沒（ISO 週）；重啟後讀 state/backup_week
         self.stop = threading.Event()
         self.current: dict | None = None  # {kind, trigger, started_at}
         self._mu = threading.Lock()
@@ -414,7 +354,7 @@ class Service:
             if self.stop.is_set() or self.current is not None or lock_held():
                 return None
             self.current = {"kind": "run", "trigger": trigger, "started_at": daily.now_iso()}
-            # 自動重跑從失敗的那步開始：send 沒寄出不必再花 token 重寫報告
+            # 自動重跑從失敗的那步開始
             if first is None:
                 first = daily.resume_from((daily.read_record() or {}).get("step")) if trigger == "retry" else "collect"
             self._worker = threading.Thread(target=self._work, args=(trigger, first, job))
@@ -458,7 +398,6 @@ class Service:
                 if code == 0:
                     self.beat(True)
                 elif code not in (daily.EXIT_BUSY, daily.EXIT_STOPPED) and (trigger == "retry" or code in NO_RETRY):
-                    self.notifier(failure_notice(code, rec, tail, retried=trigger == "retry"))
                     self.beat(False)
         finally:
             if job is not None:
@@ -494,7 +433,7 @@ class Service:
                         for module, template, limit in steps:
                             args = tuple(a.format(**job) for a in template)  # JOB_PARAMS 已驗過格式
                             daily.say(log, " ".join([module, *args]))
-                            code, _ = daily.spawn(log, module, *args, limit=limit, stop=self.stop, env=env)
+                            code = daily.spawn(log, module, *args, limit=limit, stop=self.stop, env=env)
                             daily.say(log, "完成" if code == 0 else f"失敗，exit {code}")
                             if code:
                                 break
@@ -531,40 +470,9 @@ class Service:
         auth_health.write(bool(result.get("ok")), str(result.get("kind", "other")), self.health)
         say(f"LLM 端點檢查：{result.get('kind')}")
 
-    def backup(self, now: datetime) -> None:
-        local = now.astimezone(self.tz)
-        week, marker = f"{local:%G-W%V}", self.state / "backup_week"
-        if local.weekday() != BACKUP_WEEKDAY or local.time() < self.check_at or self.backed_up == week:
-            return
-        self.backed_up = week  # 寄不出去也等下週，不要每分鐘重試
-        with contextlib.suppress(OSError):
-            if marker.read_text(encoding="utf-8").strip() == week:
-                return
-        date_str = f"{local:%Y-%m-%d}"
-        notice = backup_notice(self.state / "feedback.jsonl", self.state / "feedback-backup.jsonl", date_str)
-        flags = self.state / "kg_flags.jsonl"  # 「事實有誤」也是一則一則按出來的
-        if flags.exists():
-            with lock.locked(flags):
-                data = flags.read_bytes()
-            copy = self.state / "kg_flags-backup.jsonl"
-            atomic.write_text(copy, data.decode("utf-8", errors="replace"))
-            att = {"path": str(copy), "filename": f"kg_flags-{date_str}.jsonl"}
-            if notice is None:
-                rows = data.count(b"\n")
-                notice = {"subject": f"newsletter 事實標記備份 {date_str}（{rows} 列）",
-                          "text": f"附件是 state/kg_flags.jsonl（{rows} 列），每週日寄一次。\n"
-                                  "還原：把附件放回 volume 的 state/kg_flags.jsonl。\n",
-                          "attachments": [att]}
-            else:
-                notice["attachments"].append(att)
-                notice["text"] += "另一個附件是 state/kg_flags.jsonl（事實有誤的標記），還原方式相同。\n"
-        if notice is not None and self.notifier(notice) is not False:
-            atomic.write_text(marker, week)
-
     def tick(self, now: datetime) -> None:
         if not self.scheduled:
             return
-        self.backup(now)
         if check_due(now, auth_health.read(self.health), self.check_at, self.tz):
             self.check_auth()  # 同步跑：同一輪要開始的 pipeline 排在它後面
         with self._mu:

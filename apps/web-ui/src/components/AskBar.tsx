@@ -69,6 +69,7 @@ export function AskBar({ date }: { date?: string }) {
     setHistoryLoading(false)
   }
 
+  const barRef = useRef<HTMLElement>(null)
   const textareaRef = useRef<HTMLTextAreaElement>(null)
   const panelBodyRef = useRef<HTMLDivElement>(null)
   const abortRef = useRef<AbortController | null>(null)
@@ -76,6 +77,26 @@ export function AskBar({ date }: { date?: string }) {
 
   // 元件卸載時中止進行中的串流
   useEffect(() => () => abortRef.current?.abort(), [])
+
+  // 面板展開時，在上面捲動不帶動背後的報告。
+  // 捲得動的區塊由 CSS overscroll-behavior 擋；這裡擋捲不動的部分（React 的 onWheel 是 passive，擋不了）
+  useEffect(() => {
+    const bar = barRef.current
+    if (!open || !bar) return
+    const block = (e: WheelEvent | TouchEvent) => {
+      if (e instanceof WheelEvent ? e.ctrlKey : e.touches.length > 1) return // 縮放
+      const scrollable = [panelBodyRef.current, textareaRef.current].some(
+        (el) => el?.contains(e.target as Node) && el.scrollHeight > el.clientHeight,
+      )
+      if (!scrollable) e.preventDefault()
+    }
+    bar.addEventListener('wheel', block, { passive: false })
+    bar.addEventListener('touchmove', block, { passive: false })
+    return () => {
+      bar.removeEventListener('wheel', block)
+      bar.removeEventListener('touchmove', block)
+    }
+  }, [open])
 
   // 面板開啟、網路可用且尚未載入該日期紀錄時抓取（含離線展開後復網自動補載）
   useEffect(() => {
@@ -245,7 +266,7 @@ export function AskBar({ date }: { date?: string }) {
   const quotePreview = quote.length > QUOTE_CHIP_LEN ? `${quote.slice(0, QUOTE_CHIP_LEN)}…` : quote
 
   return (
-    <section className="ask-bar" aria-label="晨報追問">
+    <section ref={barRef} className="ask-bar" aria-label="晨報追問">
       {open && (
         <div className="ask-panel">
           <div className="ask-panel-head">
