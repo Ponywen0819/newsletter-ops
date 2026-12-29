@@ -9,7 +9,7 @@
 monorepo，用 [Nx](https://nx.dev/) 管所有模組（不分語言）的任務與依賴圖；依賴本身仍由各語言的工具管：
 每個 Python 模組是獨立的 uv 專案（自己的 `uv.lock`、`.venv`），依賴其他模組時用 path 依賴以 editable 裝進來；
 前端用 npm。Nx 透過 [`@nxlv/python`](https://github.com/lucasvieirasilva/nx-plugins) 從 `pyproject.toml` 讀出 Python 模組間的依賴。
-依賴方向由 `deploy/check_boundaries.py` 檢查（main 上的 CI 也跑），違規的 import 會失敗：
+依賴方向由 `deploy/check_boundaries.py` 檢查（PR 的 CI 也跑），違規的 import 會失敗：
 
 ```
 shared ◄── llm ◄─┬── collect
@@ -106,21 +106,17 @@ uv lock --project packages/collect --upgrade         # 升級該模組鎖定的�
 指令都在 repo 根目錄執行：程式讀寫的 `config/`、`reports/`、`data/`、`state/`、`logs/` 以**工作目錄**為根（`newsletter_shared.ROOT`），
 要放別處就設環境變數 `NEWSLETTER_ROOT`。
 
-所有模組的 lint 與測試（Python 是各模組 `tests/` 底下的 pytest，前端是 vitest）都由 Nx 跑（main 上的 CI 也跑這一行）。第一次先照上面裝好依賴：
+裝好依賴後，`npm run check` 和 PR 的 selftest 跑同一組檢查，包含 Nx 的 lint、型別、測試、前端建置，以及部署工具、ShellCheck、模組邊界與兩份 Compose 設定。檢查會略過 Nx 快取。
+
+有設 `NEWSLETTER_TEST_DATABASE_URL` 就使用指定的測試庫，否則用 Docker 啟動臨時 Postgres，結束時移除。本機沒有可用的測試庫或 Compose 時會列出略過項目，CI 缺項會失敗。
 
 ```bash
-npx nx run-many -t lint typecheck test            # 全部模組；改成 `nx affected -t …` 只跑受影響的
-npx nx run collect:test                             # 單一模組的單一任務
-npx nx graph                                      # 模組依賴圖
+npm run check
+npx nx run collect:test          # 只跑單一模組的測試
+npx nx graph                     # 模組依賴圖
 ```
 
-Python 的 lint 是 `uvx ruff@0.17.3 check`（規則在 ruff.toml），前端是 oxlint（規則在 apps/web-ui/.oxlintrc.json）。跑需要資料庫的測試要設環境變數 `NEWSLETTER_TEST_DATABASE_URL`（沒設會自動 skip；CI 沒設會直接失敗）。不屬於任何模組的檢查另外跑：
-
-```bash
-git ls-files '*.sh' | xargs uvx --from shellcheck-py shellcheck --severity=warning
-uv run --no-project python deploy/check_boundaries.py
-uv run --no-project --with "pytest>=9,<10" --with-editable ./packages/shared pytest -q deploy   # 依賴方向檢查與 devtools 的測試
-```
+發版用 `npm run release -- vX.Y.Z`，會合併到 main 並部署。執行前先看[發行與部署](deploy/README.md#release)。
 
 commit 前自動跑 Ruff（每個 clone 啟用一次；要略過用 `git commit --no-verify`）：
 
