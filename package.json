@@ -3,6 +3,8 @@
   "private": true,
   "description": "monorepo 的根：只裝 Nx。各模組的依賴在自己的 pyproject.toml／package.json",
   "scripts": {
+    "check": "bash deploy/check.sh",
+    "release": "uv run --no-project python deploy/release.py",
     "setup": "nx run-many -t install",
     "dev": "nx run-many -t dev -p web-ui web-server worker",
     "devtools": "uv run --locked --project packages/shared python deploy/devtools.py",

@@ -123,9 +123,17 @@ deploy/deploy.sh v1.4.0                           # 手動部署某個版本（�
 - `up -d --build` 只會重建有變動的容器；`web` 當掉或被重建時，gateway 靠 `gw-newsletter` 上的別名 `newsletter-web` 重新連上，不必另外處理（期間那個站台回 502）。
 - 兩個容器都以唯讀根目錄、`cap_drop: [ALL]`、`no-new-privileges` 執行，只有 volume、`/tmp`、`/home/app`（tmpfs，執行期的設定與 session 紀錄，重啟就清掉）可寫。要在容器裡臨時寫檔請寫 `/tmp`。
 
+<a id="release"></a>
+
 **6. 發行與部署（CI 推送，正式機不輪詢）**
 
-發行時在 `main` 打 `v*` tag（例如 `git tag v1.2.0 && git push origin v1.2.0`），[release.yml](../.github/workflows/release.yml) 會建一次兩個映像推到
+確認要部署後，在 repo 根目錄執行 `npm run release -- vX.Y.Z`（換成實際版本）。需要 Git 2.38+、uv、已登入的 gh（能查 runner、合併 PR 及讀 Actions）、origin 推送權限，以及「開發工具」的 `NEWSLETTER_PROD_SSH` 設定。使用 Podman 時設 `NEWSLETTER_PROD_RUNTIME=podman`。
+
+腳本檢查自架 runner 與版本，抓取最新的 `origin/develop` 和 `origin/main`，不切換本機分支。它開啟或沿用 `Release vX.Y.Z` PR，等 selftest 成功後按檢查過的 develop SHA 合併。確認 main 仍指向 PR 的合併 commit 且檔案樹相同，才建立並推送 annotated tag。部署完成後透過 SSH 唯讀檢查 web 和 worker 的映像版本、執行與健康狀態。
+
+中斷時保留 PR 標題，修好後重跑同一指令。已推送且符合合併 commit 的 tag 只續查部署，版本衝突會停止。若 Actions 失敗，先在該次執行重跑失敗的工作，腳本不會重推 tag。
+
+[release.yml](../.github/workflows/release.yml) 會建一次兩個映像推到
 `ghcr.io/ponywen0819/newsletter-ops-web` 與 `ghcr.io/ponywen0819/newsletter-ops-worker`，同一個映像打上 `v1.2.0`、`latest`、`sha-<commit>`，只建 `linux/arm64`。
 兩個都推上去後，接著呼叫 service-core 的共用部署 workflow（`Ponywen0819/service-core/.github/workflows/deploy.yml@main`，
 通用說明見 service-core 的 `deploy/README.md`）：ssh 到正式機執行這個 repo 的 [`deploy.sh`](deploy.sh) `v1.2.0`——
@@ -134,7 +142,7 @@ repo 切到那個 tag（compose 檔跟著版本走）、拉同一個版本的映
 `deploy.sh` 是 service-core 範本的這個專案版本（多了等 pipeline 鎖），跟著這個 repo 的 tag 走；ssh 那段只在 service-core 維護。
 
 `selftest` 只在 PR 跑，合併到 `main` 與打 tag 都不再重跑；**只合併不打 tag 不會出新映像，也不會部署**——正式機只在打 tag 時變動。
-workflow 都跑在自架 runner（標籤 `self-hosted, linux, x64`，Windows 主機上的 Docker 容器，見 service-core 的 `common/github-runner.yml`；和正式機同一個區網），不用 GitHub 的分鐘數；x64 上建 arm64 映像靠 QEMU，比較慢。
+workflow 都跑在自架 runner。selftest 與建置需要 `self-hosted, linux, x64, docker` 標籤，x64 上建 arm64 映像靠 QEMU。
 runner 關機時工作會排隊等它。repo 是公開的，fork 來的 PR 不會在 runner 上跑；deploy 只有 tag push 與手動觸發會跑。
 
 設定（一次）：
