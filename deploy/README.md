@@ -17,7 +17,7 @@ worker 容器：每天 08:00 跑每日流程（be 網路，只有 web 連得到�
 - `Dockerfile`：一個檔、兩個 target，建出兩個映像：`newsletter-ops-web`（`--target web`）與 `newsletter-ops-worker`（`--target worker`）。
   各自只帶自己 app 的 venv（`/opt/web-server`、`/opt/worker`，用 uv 鎖定的依賴、不可編輯安裝），**不帶原始碼、也沒有 uv**，指令直接在 PATH 上；
   非 root 執行，兩邊共用 base 層（使用者、volume 連結）；`config/` 放在各映像最後一層，只改設定時前面的 venv 層不必重建。web 另外帶前端：先用 Node 建置 `apps/web-ui/`，只把 `dist` 帶進映像，
-  所以 host 與映像裡都不需要 Node；worker 的寫報告規則在 `packages/writer/prompts/news-digest.md`（純 prompt 檔，經系統提示注入），不再帶 `.claude/` 的 skill。`.dockerignore` 是白名單，前端原始碼、`apps/web-ui/public/`（圖示）與 `packages/*/prompts/` 要放行才進得了 build context。
+  所以 host 與映像裡都不需要 Node；worker 寫報告的提示在 `packages/writer/prompts/`。`.dockerignore` 是白名單，前端原始碼、`apps/web-ui/public/`（圖示）與 `packages/*/prompts/` 要放行才進得了 build context。
 - `docker-compose.yml`：`web`、`worker` 兩個服務與 volume。`worker` 跑 `worker`（見 [apps/worker/README.md](../apps/worker/README.md)），
   它的 `/status`、`/run`、`/job` 不 publish，而且只在 `be` 網路：`/run` 會燒額度，只有 web（透過 `/ops` 與 `/api/ask`）連得到，閘門碰不到 worker。
 - **web 不做任何身分驗證**（讀寫都是），誰能連進來全由閘門決定，所以 web 不 publish，只加入 gateway 建立的 `gw-newsletter` 網路（`external: true`，別名 `newsletter-web`）與 `be`。

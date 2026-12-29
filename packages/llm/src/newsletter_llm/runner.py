@@ -29,6 +29,14 @@ EXIT_HINT = {EXIT_AUTH: "LLM 端點驗證失敗，請檢查 API 金鑰與端點�
              EXIT_QUOTA: "LLM 配額用完，請檢查端點配額或等待重置"}
 
 
+class LLMError(RuntimeError):
+    """呼叫失敗；code 是 failure() 的 exit code。"""
+
+    def __init__(self, code: int, reason: str) -> None:
+        super().__init__(reason)
+        self.code = code
+
+
 @dataclass(frozen=True)
 class Auth:
     """這次選出的認證。本地端點從環境變數讀 API 金鑰（NEWSLETTER_LLM_API_KEY），
@@ -177,14 +185,17 @@ def parse_json_object(text: str) -> dict:
 
 
 def ask_json(prompt: str, *, token: str, stage: str, tag: str,  # noqa: PLR0913
-             model: str = FAST_MODEL, max_turns: int = 2) -> dict:
-    """不開工具問模型並解析 JSON 物件回覆；記錄用量，agent 失敗拋 RuntimeError。"""
-    usage, sdk_error, wall = run(prompt, tools=[], max_turns=max_turns, token=token, tag=tag, model=model)
+             model: str = FAST_MODEL, max_turns: int = 2, on_usage: Callable[[Usage], None] | None = None, **options) -> dict:
+    """不開工具問模型並解析 JSON 物件回覆；記錄用量，agent 失敗拋 LLMError。on_usage：每次有結果時呼叫，給呼叫端合計用量。
+    options：timeout（秒）、max_tokens，沒給用端點的預設。"""
+    usage, sdk_error, wall = run(prompt, tools=[], max_turns=max_turns, token=token, tag=tag, model=model, **options)
     fail = failure(usage, sdk_error)
     if usage.result is not None:
         log_usage(usage, wall, fail[1] if fail else "ok", stage, tag)
+        if on_usage is not None:
+            on_usage(usage)
     if fail:
-        raise RuntimeError(fail[2])
+        raise LLMError(fail[0], fail[2])
     return parse_json_object(usage.result.result or "")
 
 

@@ -165,7 +165,7 @@ def _extract_by_class(page: str, cls: str) -> list[str]:
     return parser.captured
 
 
-def extract_article(page: str, *, max_chars: int = 3000, paragraphs: bool = True) -> str:
+def extract_article(page: str, *, max_chars: int = 100_000, paragraphs: bool = True) -> str:
     """從一般網頁抽乾淨正文：優先取 <article>／<main>，過濾連結農場段落與雜訊區塊。"""
     m = MAIN_RE.search(page)
     fragment = m.group(2) if m else re.split(r"<body\b[^>]*>", page, maxsplit=1, flags=re.I)[-1]
@@ -223,7 +223,7 @@ def _extract_hn(page: str, max_chars: int) -> str | None:
     return None
 
 
-def extract_for_url(url: str, page: str, *, max_chars: int = 3000, paragraphs: bool = True) -> str:
+def extract_for_url(url: str, page: str, *, max_chars: int = 100_000, paragraphs: bool = True) -> str:
     """依網址套用專用解析器（arXiv／GitHub／HN），否則走通用 DOM Readability。"""
     host = (urlparse(url).hostname or "").lower()
     specialized: str | None = None

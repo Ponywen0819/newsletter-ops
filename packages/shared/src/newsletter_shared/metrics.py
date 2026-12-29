@@ -26,7 +26,7 @@ TZ = tz()
 RUN_ID_ENV = "NEWSLETTER_RUN_ID"  # worker 每次執行設一個，各步驟的紀錄才分得開
 STAGES = ("fetch", "curate", "search", "enrich", "claude", "render", "pipeline")
 COST_STAGES = ("claude", "search", "cluster", "kg_extract", "kg_relate", "ask")  # 有 total_cost_usd 的階段
-_MULTI_BATCH_STAGES = frozenset({"kg_extract", "kg_relate"})
+_MULTI_BATCH_STAGES = frozenset({"kg_extract", "kg_relate", "write_select", "write_story", "write_paper"})
 _WRITE_LOCK = threading.Lock()  # 同一個程序裡多個執行緒（KG 的各批同時問）各寫一行，不能交錯
 TRANSCRIPTS = Path.home() / ".claude" / "projects" / re.sub(r"[^A-Za-z0-9]", "-", str(ROOT))
 
@@ -295,7 +295,7 @@ def summary_line(day: date | str, run: dict[str, dict], stages: tuple[str, ...] 
     c, cov, sy = run.get("claude", {}), run.get("coverage", {}), run.get("search_yield", {})
     tok = s["tokens"] or {"input": 0, "output": 0}
     top = ", ".join(f"{k}×{v['calls']}({v['seconds']:.0f}s)" for k, v in list(c.get("tools", {}).items())[:3])
-    via = c.get("runner", "chat") if c else "-"  # sdk＝newsletter-write；chat＝對話裡的 /news-digest（舊紀錄沒有 runner）
+    via = c.get("runner", "chat") if c else "-"  # step＝newsletter-write；更早是 sdk、hermes；chat＝對話裡的 /news-digest（舊紀錄沒有 runner）
     usd = f"{s['usd']:.2f}" if s["usd"] is not None else "-"  # writer＋搜尋＋KG；只有 sdk 路線拿得到
     res = s["result"]
     result = "-" if res is None else "ok" if not res["exit_code"] else f"{res['step']}:{res['exit_code']}"

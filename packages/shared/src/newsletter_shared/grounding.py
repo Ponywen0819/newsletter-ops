@@ -170,6 +170,11 @@ def _check_block_numbers(uids: list[str], text: str, valid_items: list[dict]) ->
     return out
 
 
+def missing_numbers(text: str, sources: list[dict]) -> list[str]:
+    """text 裡有單位的關鍵數字，在 sources（title／summary／fulltext／quote）找不到的。"""
+    return [m["phrase"] for m in _check_block_numbers([], text, sources)]
+
+
 def check_report(report_md: str, curated: dict, kg_bg: dict | None = None) -> dict:
     """檢查單份晨報的事實忠實度。"""
     parsed = parse_report(report_md)

@@ -251,11 +251,11 @@ def test_ask_json_ok(monkeypatch, capsys):
 
     def fake_run(prompt, *, tools, max_turns, token, tag, **options):
         assert prompt == "請回 JSON" and tools == [] and max_turns == 2
-        assert token == "tok" and tag == "kg" and options == {"model": FAST_MODEL}
+        assert token == "tok" and tag == "kg" and options == {"model": FAST_MODEL, "timeout": 9}
         return _reply_usage('前言 {"items": [1, 2]} 後語'), None, 1.5
 
     monkeypatch.setattr(runner, "run", fake_run)
-    assert ask_json("請回 JSON", token="tok", stage="kg_extract", tag="kg") == {"items": [1, 2]}
+    assert ask_json("請回 JSON", token="tok", stage="kg_extract", tag="kg", timeout=9) == {"items": [1, 2]}
     assert len(recorded) == 1
     stage, rec = recorded[0]
     assert stage == "kg_extract" and rec["status"] == "ok" and rec["runner"] == "hermes" and rec["seconds"] == 1.5

@@ -38,7 +38,7 @@ from newsletter_shared import ROOT
 DEFAULT_BASE_URL = "http://127.0.0.1:8080/v1"
 DEFAULT_MODEL = "Qwen4-35B-A3B"
 DEFAULT_CHAT_TIMEOUT = 180.0
-_DIRECT_CHAT_JSON_TAGS = frozenset({"cluster", "kg"})
+_DIRECT_CHAT_JSON_TAGS = frozenset({"cluster", "kg", "writer"})
 
 _REGISTRY_LOCK = threading.Lock()
 _STDOUT_STATE = threading.local()
@@ -463,8 +463,8 @@ def _chat_http_error(exc: urllib.error.HTTPError, usage) -> str:
     return msg
 
 
-def run_chat(prompt: str, *, model: str | None = None, system_prompt: str | None = None,
-             json_mode: bool = False, timeout: float | None = None):
+def run_chat(prompt: str, *, model: str | None = None, system_prompt: str | None = None,  # noqa: PLR0913
+             json_mode: bool = False, timeout: float | None = None, max_tokens: int | None = None):
     """直連 OpenAI 相容 /chat/completions 的輕量單輪路徑：略過 Hermes 約 13.8K token 的系統提示與工具表，
     給 cluster／kg 等純結構化 JSON 抽取用。回傳 (usage, error, wall)，runner_label 記為 'chat'。"""
     from newsletter_llm.runner import Usage
@@ -484,6 +484,8 @@ def run_chat(prompt: str, *, model: str | None = None, system_prompt: str | None
     payload: dict = {"model": resolved_model, "messages": messages, "temperature": 0}
     if json_mode:
         payload["response_format"] = {"type": "json_object"}
+    if max_tokens:
+        payload["max_tokens"] = max_tokens  # 思考也算在內；不設的話偶爾會想到停不下來
     wait = timeout if timeout is not None else _chat_timeout()
     try:
         try:
@@ -533,7 +535,7 @@ def run(prompt: str, *, tools: list, max_turns: int, token, tag: str,  # noqa: P
         on_message=None, system_prompt: str | None = None, custom_tools: list | None = None,
         stop_after: float | None = None, **options):
     """與 runner.run 同契約回 (usage, error, wall)。token 被忽略（本地端沒有
-    OAuth token 概念）；options 只認 model（claude 名會映射到本地模型）。
+    OAuth token 概念）；options 只認 model（claude 名會映射到本地模型）、直連時的 timeout（秒）與 max_tokens。
     不需工具的單輪請求（如 ask_json 的 cluster／kg）預設直連 /chat/completions（runner='chat'）
     避開 Hermes 系統提示開銷；需要工具、串流回呼或 probe 時走 Hermes AIAgent。
     stop_after：滿幾秒就中斷 agent；被中斷時 usage.interrupted 為 True，已查到的內容在 usage.tool_results。"""
@@ -541,7 +543,8 @@ def run(prompt: str, *, tools: list, max_turns: int, token, tag: str,  # noqa: P
             and _direct_chat_enabled() and options.get("direct_chat", True)):
         json_mode = bool(options.get("json_mode", tag in _DIRECT_CHAT_JSON_TAGS))
         return run_chat(prompt, model=options.get("model"), system_prompt=system_prompt,
-                        json_mode=json_mode)
+                        json_mode=json_mode, timeout=options.get("timeout"),
+                        max_tokens=options.get("max_tokens"))
     t0 = time.monotonic()
     usage = None
     error = None

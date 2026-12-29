@@ -20,7 +20,7 @@ from newsletter_collect import fetch
 from newsletter_shared import metrics, readability
 
 PAPERS = 3
-CHARS = 3000
+CHARS = 100_000  # 新聞都在一萬字上下，等於整篇都留；只擋超長論文與抽取出錯的頁面
 MAIN = re.compile(r"<(article|main)\b[^>]*>(.*?)</\1\s*>", re.S | re.I)
 DROP = re.compile(r"<(nav|header|footer|aside|form)\b.*?</\1\s*>", re.S | re.I)
 PARA = re.compile(r"<p\b[^>]*>(.*?)</p\s*>", re.S | re.I)
@@ -133,6 +133,8 @@ def fetch_one(item: dict, get: Callable[[str], str], partial_min: int) -> None:
             error = why
             continue
         if text:
+            if len(text) >= CHARS:
+                print(f"[enrich] 原文超過 {CHARS:,} 字，只留前面：{url}", file=sys.stderr)
             item["fulltext"] = text
             if why:
                 item["fulltext_note"] = f"{why}：只有開頭"

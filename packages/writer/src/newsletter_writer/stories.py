@@ -1,11 +1,11 @@
-"""專題素材：把今天講同一件事的報導和知識圖譜裡的前因串成一組，寫 data/stories/<date>.json 給 news-digest 寫「專題報導」。
+"""專題素材：把今天講同一件事的報導和知識圖譜裡的前因串成一組，寫 data/stories/<date>.json 給選題與專題用。
 
 分組有兩個來源，取聯集：
 - collect 的 cluster（curated 的 stories）：去重併掉的別家報導、Haiku 從沒收錄的候選挑出的同一件事。
 - 知識圖譜今天的連結：今天兩則報導的事件互為 same／follow 就併成一組（跨主題也會併）；
   連到過去事件的（same／follow／contradict／retract）掛成這組的 past，當前因與說法分歧。
 不呼叫模型：只讀 curated 與 KG（Postgres，NEWSLETTER_DATABASE_URL；KG 那步已經萃取、比對完）。KG 不存在或失敗時只用 collect 的分組。
-失敗不擋寫報告，那天就沒有這個檔（skill 會改看 curated 的 stories）。
+失敗不擋寫報告，那天就沒有這個檔（compose 改用 curated 的 stories）。
 """
 from __future__ import annotations
 
@@ -20,7 +20,7 @@ from newsletter_shared.kg_store import open_readonly, sources_many, statuses
 
 PAST_DAYS = 30
 MAX_PAST = 8         # 每組最多附幾個過去事件（有直接連結的才算）
-MAX_STORIES = 12     # skill 從中挑 3～5 個寫成專題
+MAX_STORIES = 12     # 選題時從中挑
 MAX_GROUP_SIZE = 10  # 防止遞移串接把鬆散相關的新聞雪球式併成單一大組
 COVER_FIELDS = ("uid", "title", "url", "source", "published", "summary", "fulltext", "fulltext_note")
 NOTE = ("專題素材：今天講同一件事的報導（items 是收錄的新聞、coverage 是別家的報導，含原文）與知識圖譜裡的前因（past）。"
