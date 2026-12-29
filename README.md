@@ -55,7 +55,7 @@ apps/ packages/                模組，內容見上表；已知問題在各模�
 config/interests.md            關注範圍（自然語言），報告判讀的依據
 config/config.json             執行參數：時間窗、關鍵字權重、收錄門檻、HTTP 設定
 config/sources.d/*.json        來源清單，一個主題一個檔
-packages/writer/prompts/                 寫報告的提示：read（筆記）、select（選題）、story（專題）、paper（論文）
+packages/writer/prompts/                 寫報告的提示：read（筆記）、select（選題）、story（專題）、check（查核）、paper（論文）
 Dockerfile, docker-compose.yml, docker/   容器部署：一個 Dockerfile 建 web、worker 兩個映像；生成物放 volume。對外入口不在這裡（service-core 的 gateway）
 docker-compose.test.yml                   測試區：區網直接連、沒有入口閘門、不排程
 deploy/                        部署說明、自動部署、systemd 單元與範本；check_boundaries.py 依賴方向檢查

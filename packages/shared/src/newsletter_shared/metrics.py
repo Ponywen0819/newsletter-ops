@@ -26,7 +26,8 @@ TZ = tz()
 RUN_ID_ENV = "NEWSLETTER_RUN_ID"  # worker 每次執行設一個，各步驟的紀錄才分得開
 STAGES = ("fetch", "curate", "search", "enrich", "claude", "render", "pipeline")
 COST_STAGES = ("claude", "search", "cluster", "kg_extract", "kg_relate", "ask")  # 有 total_cost_usd 的階段
-_MULTI_BATCH_STAGES = frozenset({"kg_extract", "kg_relate", "write_select", "write_story", "write_paper"})
+_MULTI_BATCH_STAGES = frozenset({"kg_extract", "kg_relate", "write_select", "write_story", "write_check",
+                                 "write_paper"})
 _WRITE_LOCK = threading.Lock()  # 同一個程序裡多個執行緒（KG 的各批同時問）各寫一行，不能交錯
 TRANSCRIPTS = Path.home() / ".claude" / "projects" / re.sub(r"[^A-Za-z0-9]", "-", str(ROOT))
 

@@ -5,6 +5,7 @@
 - news：可以選的新聞。optional 是 true 的是候補，真的值得才用。search 是 true 的是搜尋補來的，和其他新聞一視同仁。
 - groups：程式判斷在講同一件事的新聞。uids 是 news 裡的，coverage 是別家媒體的報導，past 是過去 30 天的前因。分組可能有錯。
 - papers：論文。
+- corrections：以前登過、今天有不同說法的事。reported 是當時寫的，quote 是今天那篇的原文。
 
 你要決定：
 
@@ -27,8 +28,11 @@
    - 都沒有 main 時，優先 org 是頂尖大學或知名研究室的。
    - 避開沒有會議資訊又看不出機構、只有 benchmark 沒有方法、沒有 baseline 比較的。
 5. extras：沒寫進專題、但值得列在「其餘收錄」的候補（optional）uid，沒有就給空陣列。
+6. corrections：每一則各寫一個，id 照抄，text 一句、60 字內，只講現在的說法是什麼（例如「10 月年增率上修為 3.9%」），要從 quote 看得出來；
+   quote 講的不是同一件事、同一個時間點，或看不出改了什麼，text 就給空字串。
 
 uid 一律原樣照抄。只回一個 JSON 物件，不要其他文字：
 {"headline": {"uid": "...", "text": "...", "subject": "..."},
  "specials": [{"title": "...", "uids": ["..."], "angle": "..."}],
- "links": [{"a": 1, "b": 2, "why": "..."}, {"a": 1, "b": "uid", "why": "..."}], "papers": ["..."], "extras": ["..."]}
+ "links": [{"a": 1, "b": 2, "why": "..."}, {"a": 1, "b": "uid", "why": "..."}], "papers": ["..."], "extras": ["..."],
+ "corrections": [{"id": 0, "text": "..."}]}

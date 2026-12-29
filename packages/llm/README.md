@@ -67,5 +67,5 @@ NEWSLETTER_DEBUG=1 uv run --project packages/writer newsletter-write
 uv run --project packages/shared newsletter-metrics summary 14
 ```
 
-writer 每次呼叫各記一筆（`write_select`／`write_story`／`write_paper`），整份報告的合計另記一筆 `claude`。
+writer 每次呼叫各記一筆（`write_select`／`write_story`／`write_check`／`write_paper`），整份報告的合計另記一筆 `claude`。
 量測的細節見 [shared/README.md](../shared/README.md)「量測」。

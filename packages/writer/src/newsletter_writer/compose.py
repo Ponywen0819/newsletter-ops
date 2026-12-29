@@ -17,6 +17,7 @@ from pathlib import Path
 from newsletter_llm import runner
 from newsletter_shared import grounding
 from newsletter_writer.hant import to_hant
+from newsletter_writer.kg import grounded
 from newsletter_writer.notes import PARALLEL_ASKS, PROMPT_DIR, Ask
 
 MAX_SPECIALS, MAX_PAPERS = 6, 2
@@ -74,6 +75,7 @@ class Plan:
     specials: list[Special]
     papers: list[str]
     extras: list[str]
+    corrections: dict[int, str]  # m.corrections 的位置 → 現在的說法；空字串＝看不出改了什麼，不登
 
 
 def clean(text: object) -> str:
@@ -172,6 +174,7 @@ def _select_payload(m: Material) -> dict:
         "groups": [{"uids": g["uids"], "coverage": [brief(u) for u in g["coverage"] if u in m.covers],
                     "past": [{k: p.get(k) for k in ("date", "summary", "source", "kind", "status")} for p in g["past"]]}
                    for g in m.groups],
+        "corrections": [{"id": i, "date": c.get("date"), "reported": c.get("summary"), "quote": c.get("evidence")} for i, c in enumerate(m.corrections)],
         "papers": [{**brief(u), "org": m.note(u)["org"], "venue": m.items[u].get("venue")} for u in papers],
     }
 
@@ -208,7 +211,14 @@ def _plan(m: Material, reply: dict) -> tuple[Plan, str | None]:
     lost = grounding.missing_numbers(headline["text"], _texts(m, [*lead.uids, *lead.coverage] if lead else [headline["uid"]]))
     for s in specials:
         lost += grounding.missing_numbers(s.title, _texts(m, [*s.uids, *s.coverage]))
-    return Plan(headline, specials, papers[:MAX_PAPERS], extras), f"頭條或標題的數字和原文對不上：{'、'.join(lost)}" if lost else None
+    changes = {c["id"]: clean(c.get("text")).rstrip("。") for c in reply.get("corrections") or [] if isinstance(c.get("id"), int)}
+    changes = {i: t for i, t in changes.items() if 0 <= i < len(m.corrections) and not grounding.missing_numbers(t, [_evidence(m, i)])}
+    return Plan(headline, specials, papers[:MAX_PAPERS], extras, changes), f"頭條或標題的數字和原文對不上：{'、'.join(lost)}" if lost else None
+
+
+def _evidence(m: Material, i: int) -> dict:
+    c = m.corrections[i]
+    return {"summary": c.get("summary"), "quote": c.get("evidence")}
 
 
 def _texts(m: Material, uids: list[str]) -> list[dict]:
@@ -297,32 +307,67 @@ def _bullet_problems(bullets: list[tuple[str, str]], refs: list[dict]) -> list[s
     return problems
 
 
+def _usable(text: str, refs: list[dict]) -> bool:
+    """有出處、數字都找得到；兩次都做不到的句子就不寫。"""
+    return bool(_cited(text, refs)) and not _unsourced(text, refs)
+
+
 def write_special(m: Material, plan: Plan, special: Special, ask: Ask) -> dict:
+    """{"title", "intro", "headline", "bullets": [(小標, 內文)], "relations": {對象: 內文}}，出處已換成連結。"""
     payload, refs = _sources(m, special, plan)
 
-    def usable(text: str) -> bool:
-        """有出處、數字都找得到；兩次都做不到的句子就不寫。"""
-        return bool(_cited(text, refs)) and not _unsourced(text, refs)
-
     def accept(reply: dict) -> tuple[dict, str | None]:
+        """回傳的草稿以段落 id 為 key：title、intro、headline、b1、b2…、r1、r2…；內文還帶著出處編號。"""
         intro, title, head = clean(reply["intro"]), unbracket(clean(reply.get("title"))), clean(reply.get("headline"))
         bullets = [(clean(b["label"]).rstrip("：:"), clean(b["text"])) for b in reply["bullets"] if clean(b.get("text"))]
         relations = {r["id"]: clean(r.get("text")) for r in reply.get("relations") or [] if r.get("id") in special.links}
-        everything = " ".join([title, intro, head, *(t for _, t in bullets), *relations.values()])
         problems = _bullet_problems(bullets, refs)
         if lost := _unsourced(" ".join([title, intro, head, *relations.values()]), refs):
             problems.append(f"標題、導言、頭條或關聯的這些數字在材料裡找不到：{'、'.join(lost[:5])}")
-        if _addressed(everything):
+        if _addressed(" ".join([title, intro, head, *(t for _, t in bullets), *relations.values()])):
             problems.append("不要對讀者說話，也不要提到材料或專題本身")
-        kept = [(label, sentence(cite(t, refs))) for label, t in bullets if usable(t)]
-        if not intro or _unsourced(intro, refs) or len(kept) < 2:
+        bullets = [(label, t) for label, t in bullets if _usable(t, refs)]
+        if not intro or _unsourced(intro, refs) or len(bullets) < 2:
             raise ValueError("；".join(problems) or "缺導言，或重點不到兩個")
-        return ({"title": title if title and not _unsourced(title, refs) else special.title, "intro": cite(intro, []), "bullets": kept,
-                 "headline": cite(head, refs).rstrip("。") if payload["headline"] and usable(head) else "",
+        return ({"title": title if title and not _unsourced(title, refs) else special.title, "intro": intro, "bullets": bullets,
+                 "headline": head if payload["headline"] and _usable(head, refs) else "",
                  # 空字串＝讀完原文覺得沒有具體關聯，兩邊都不寫
-                 "relations": {i: cite(t, refs) for i, t in relations.items() if not t or usable(t)}}, "；".join(problems) or None)
+                 "relations": {i: t for i, t in relations.items() if not t or _usable(t, refs)}}, "；".join(problems) or None)
 
-    return _retry(ask, _prompt("story.md", payload), "write_story", accept)
+    draft = _checked(_retry(ask, _prompt("story.md", payload), "write_story", accept), payload, refs, ask)
+    return {**draft, "intro": cite(draft["intro"], []), "headline": cite(draft["headline"], refs).rstrip("。"),
+            "bullets": [(label, sentence(cite(t, refs))) for label, t in draft["bullets"]],
+            "relations": {i: cite(t, refs) for i, t in draft["relations"].items()}}
+
+
+def _checked(draft: dict, payload: dict, refs: list[dict], ask: Ask) -> dict:
+    """請模型對照原文再查一遍：附得出原文引句的錯才改。查核失敗就用原稿。"""
+    texts = {k: draft[k] for k in ("title", "intro", "headline") if draft[k]}
+    texts |= {f"b{n}": t for n, (_, t) in enumerate(draft["bullets"])}
+    texts |= {f"r{i}": t for i, t in draft["relations"].items() if t}
+    material = {k: payload[k] for k in ("sources", "also_today", "past", "related")}
+    try:
+        reply = ask(_prompt("check.md", {"draft": [{"id": k, "text": t} for k, t in texts.items()], **material}), "write_check")
+        found = [(p["id"], str(p.get("quote") or ""), clean(p.get("fixed"))) for p in reply.get("problems") or []]
+    except (runner.LLMError, ValueError, KeyError, TypeError, AttributeError) as exc:
+        if isinstance(exc, runner.LLMError) and exc.code in (runner.EXIT_AUTH, runner.EXIT_QUOTA):
+            raise
+        print(f"[writer] ! 「{draft['title']}」沒有查核：{exc}", file=sys.stderr)
+        return draft
+    corpus = json.dumps(material, ensure_ascii=False) + " ".join(str(r.get(k) or "") for r in refs for k in ("title", "summary", "fulltext"))
+    fixes = {}
+    for key, quote, fixed in found:
+        cited = key[:1] in "br" or key == "headline"
+        if key not in texts or not grounded(quote, corpus) or (not fixed and not cited):
+            continue
+        text = fixed if cited else re.sub(_REF, "", fixed)
+        if not text or (_usable(text, refs) if cited else not _unsourced(text, refs)):
+            fixes[key] = text
+    print(f"[writer] 查核「{draft['title']}」：指出 {len(found)} 處，改 {len(fixes)} 處", file=sys.stderr)
+    bullets = [(label, fixes.get(f"b{n}", t)) for n, (label, t) in enumerate(draft["bullets"])]
+    return {**draft, **{k: fixes[k] for k in ("title", "intro", "headline") if k in fixes},
+            "bullets": [(label, t) for label, t in bullets if t],
+            "relations": {i: fixes.get(f"r{i}", t) for i, t in draft["relations"].items()}}
 
 
 def write_paper(m: Material, uid: str, ask: Ask) -> dict:
@@ -362,13 +407,16 @@ def _marks(uids: list[str]) -> list[str]:
     return [f"<!-- mark:    uid={u} -->" for u in uids]
 
 
-def _corrections(m: Material) -> list[str]:
+def _corrections(m: Material, plan: Plan) -> list[str]:
     lines = []
-    for c in m.corrections:
+    for i, c in enumerate(m.corrections):
+        now = plan.corrections.get(i)
+        if now == "":
+            continue
         day = date.fromisoformat(c["date"])
         verdict = "後來有不同說法" if c.get("status") == "disputed" else "已被撤回或推翻"
         today = f"；見今天的〈{m.note(c['by_uid'])['title']}〉" if c.get("by_uid") in {**m.items, **m.near, **m.covers} else ""
-        lines.append(f"- {day.month}/{day.day} 報導的「{clean(c['summary']).rstrip('。')}」，{verdict}（{link('原報導', c['url'])}）{today}。")
+        lines.append(f"- {day.month}/{day.day} 報導的「{clean(c['summary']).rstrip('。')}」，{verdict}{f'：{now}' if now else ''}（{link('原報導', c['url'])}）{today}。")
     return ["## 更正", "", *lines, ""] if lines else []
 
 
@@ -447,7 +495,7 @@ def assemble(m: Material, plan: Plan, papers: dict[str, dict]) -> str:
     top = next((s.body["headline"] for s in done if s.body["headline"]), None) or f"{plan.headline['text']}（{link(outlet(head), head['url'])}）"
     out = [f"# 每日晨間簡報 {m.stamp}", "", f"<!-- subject: {plan.headline['subject']} -->", "",
            f"> **今日頭條：** {top}。", ""]
-    out += _corrections(m)
+    out += _corrections(m, plan)
     if done:
         out += ["## 專題報導", ""]
         for i, s in enumerate(plan.specials):

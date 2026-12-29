@@ -34,7 +34,7 @@ PAPER = {"problem": "p", "method": "m", "result": "r", "why": "w", "org": "MIT"}
 
 @pytest.fixture
 def root(tmp_path, monkeypatch):
-    for name in ("select.md", "story.md", "paper.md"):
+    for name in ("select.md", "story.md", "check.md", "paper.md"):
         (tmp_path / name).write_text(name, encoding="utf-8")
     monkeypatch.setattr(compose, "PROMPT_DIR", tmp_path)
     return tmp_path
@@ -46,7 +46,7 @@ def fake(**replies):
 
     def ask(prompt, stage):
         calls.append(stage)
-        reply = {"write_select": SELECT, "write_story": STORY, "write_paper": PAPER, **replies}[stage]
+        reply = {"write_select": SELECT, "write_story": STORY, "write_check": {"problems": []}, "write_paper": PAPER, **replies}[stage]
         if callable(reply):
             reply = reply(json.loads(prompt.split("\n")[1]), prompt)
         if isinstance(reply, Exception):
@@ -119,6 +119,19 @@ def test_story_can_fix_title_headline_and_drop_link(root):
     assert f"今日頭條：** 甲漲了 12%（[BBC](https://{A[:3]}.example/x)、[Guardian](https://{D[:3]}.example/x)）。" in md
 
 
+def test_check_fixes_need_a_quote(root):
+    """查核：引句在原文裡的才改；改不了的句子拿掉；引句是編的不理。"""
+    story = {**STORY, "bullets": [*STORY["bullets"], {"label": "各方說法", "text": "甲否認[#1]。"}]}
+    quote = "甲的別家報導 原文，漲了 12%。"
+    select = {**SELECT, "specials": SELECT["specials"][:1], "links": []}
+    problems = [{"id": "b0", "quote": quote, "fixed": "某人說漲了 12%[#1]。"}, {"id": "b2", "quote": quote, "fixed": ""},
+                {"id": "b1", "quote": "this is not in the article", "fixed": "亂改[#1]。"}, {"id": "intro", "quote": quote, "fixed": "新導言[#1]"}]
+    md, _ = compose.compose(root, STAMP, CURATED, {}, fake(write_select=select, write_story=story, write_check={"problems": problems}))
+    assert "某人說漲了 12%" in md and "甲否認" not in md and "亂改" not in md and "影響大" in md and "\n新導言\n" in md
+    md, complete = compose.compose(root, STAMP, CURATED, {}, fake(write_check=ValueError("壞掉")))
+    assert complete and "漲了 12%" in md
+
+
 def test_all_stories_failed_is_incomplete(root):
     md, complete = compose.compose(root, STAMP, CURATED, {}, fake(write_story=ValueError("壞掉")))
     assert not complete and "專題報導" not in md and "4 則沒有讀完全文" in md
@@ -161,6 +174,9 @@ def test_to_hant():
 def test_corrections(root):
     (root / "data" / "kg").mkdir(parents=True)
     (root / "data" / "kg" / f"{STAMP}.json").write_text(json.dumps({"corrections": [
-        {"date": "2025-12-28", "summary": "Acme 收購 Beta。", "url": "https://old", "status": "invalid", "by_uid": B}]}), encoding="utf-8")
-    md, _ = compose.compose(root, STAMP, CURATED, {}, fake())
-    assert "- 12/28 報導的「Acme 收購 Beta」，已被撤回或推翻（[原報導](https://old)）；見今天的〈乙〉。" in md
+        {"date": "2025-12-28", "summary": "Acme 收購 Beta。", "url": "https://old", "status": "invalid", "by_uid": B, "evidence": "Beta denied"},
+        {"date": "2025-12-28", "summary": "看不出改了什麼", "url": "https://old2", "status": "disputed", "by_uid": B}]}), encoding="utf-8")
+    select = {**SELECT, "corrections": [{"id": 0, "text": "Beta 否認"}, {"id": 1, "text": ""}]}
+    md, _ = compose.compose(root, STAMP, CURATED, {}, fake(write_select=select))
+    assert "看不出" not in md
+    assert "- 12/28 報導的「Acme 收購 Beta」，已被撤回或推翻：Beta 否認（[原報導](https://old)）；見今天的〈乙〉。" in md
