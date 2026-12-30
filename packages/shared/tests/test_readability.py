@@ -40,6 +40,15 @@ def test_arxiv_specialized_parser():
     assert "arXiv nav" not in out
 
 
+def test_arxiv_html_is_the_whole_paper():
+    page = ("<html><body><article class='ltx_document'><h1 class='ltx_title'>T</h1><div class='ltx_authors'>Alice, MIT</div>"
+            "<div class='ltx_abstract'><p>We propose X.</p></div><section><p>Table 2 shows <math>W<annotation>\\LaTeX</annotation></math> +15.5%.</p></section>"
+            "<section class='ltx_bibliography'><p>[1] Someone. 2020.</p></section></article></body></html>")
+    out = extract_for_url("https://arxiv.org/html/2601.12345", page, paragraphs=False)
+    assert "Alice, MIT" in out and "We propose X." in out and "+15.5%" in out
+    assert "LaTeX" not in out and "Someone" not in out
+
+
 def test_github_specialized_parser():
     page = (
         "<html><body><header>Sign in Sign up Pricing</header>"

@@ -27,7 +27,7 @@ collect 與 writer 互不依賴：蒐集只寫 `data/curated/<date>.json`，寫�
 | [packages/shared/](packages/shared/) | `newsletter-shared` | Python | 共用底層（標準庫）：repo 路徑、報告格式的解析與驗證、回饋標記、量測、LLM 端點健康紀錄 | [README](packages/shared/README.md) |
 | [packages/llm/](packages/llm/) | `newsletter-llm` | Python | Hermes 後端（本地模型）的共用執行器：認證、執行、失敗分類、用量紀錄。`hermes-agent` 與 `ddgs` 不是 uv 依賴，部署映像另行安裝 | [README](packages/llm/README.md) |
 | [packages/collect/](packages/collect/) | `newsletter-collect` | Python | 蒐集：RSS／Atom／arXiv 抓取 → 整理評分 → LLM 搜尋補 RSS 弱的主題（程式驗收）→ 補原文 → 同一件事的別家報導，產出 curated JSON | [README](packages/collect/README.md) |
-| [packages/writer/](packages/writer/) | `newsletter-writer` | Python | 寫報告：LLM 依 `prompts/news-digest.md` 的規則把 curated JSON 寫成 `reports/<date>.md` 並驗收；不上網 | [README](packages/writer/README.md) |
+| [packages/writer/](packages/writer/) | `newsletter-writer` | Python | 寫報告：逐篇讀完原文做筆記 → 選題 → 每篇專題各寫一次 → 程式組成 `reports/<date>.md`；不上網 | [README](packages/writer/README.md) |
 | [packages/ask/](packages/ask/) | `newsletter-ask` | Python | 晨報追問：針對晨報與網路新查資料回答問題，串流輸出事件並記錄 `state/asks.jsonl` | [README](packages/ask/README.md) |
 | [apps/web-server/](apps/web-server/) | `newsletter-web-server` | Python | 晨報網頁的後端 JSON API（指令 `newsletter-web`），並提供 web-ui 的建置結果；顯示 LLM 端點健康橫幅 | [README](apps/web-server/README.md) |
 | [apps/web-ui/](apps/web-ui/) | `newsletter-web-ui` | TypeScript | 晨報網頁的前端：Vite + React PWA | [README](apps/web-ui/README.md) |
@@ -46,7 +46,7 @@ collect 與 writer 互不依賴：蒐集只寫 `data/curated/<date>.json`，寫�
 分工原則：**確定性的部分交給 Python，判斷性的部分交給 LLM（本地模型）；LLM 的產出由 Python 驗收。**
 抓取、去重、排序、arXiv 會議判斷、HTML 版型全部可重現。LLM 用在兩處，各自只開需要的工具：
 蒐集時用網頁搜尋（ddgs／DuckDuckGo，免 API 金鑰）補 RSS 弱的主題（程式抓網址驗收，紀錄在 `data/search/`），
-寫報告時依 `packages/writer/prompts/news-digest.md` 的規則讀 curated JSON 改寫 `reports/<date>.md`（不上網，內容都查得到出處）。
+寫報告時逐篇讀 curated JSON 裡的整篇原文，依 `packages/writer/prompts/` 的提示選題、撰寫，由程式組成 `reports/<date>.md`（不上網，內容都查得到出處）。
 
 ### 目錄
 
@@ -55,7 +55,7 @@ apps/ packages/                模組，內容見上表；已知問題在各模�
 config/interests.md            關注範圍（自然語言），報告判讀的依據
 config/config.json             執行參數：時間窗、關鍵字權重、收錄門檻、HTTP 設定
 config/sources.d/*.json        來源清單，一個主題一個檔
-packages/writer/prompts/news-digest.md   報告撰寫的規則檔（純 prompt，經系統提示注入），隨專案進版控
+packages/writer/prompts/                 寫報告的提示：read（筆記）、select（選題）、story（專題）、check（查核）、paper（論文）
 Dockerfile, docker-compose.yml, docker/   容器部署：一個 Dockerfile 建 web、worker 兩個映像；生成物放 volume。對外入口不在這裡（service-core 的 gateway）
 docker-compose.test.yml                   測試區：區網直接連、沒有入口閘門、不排程
 deploy/                        部署說明、自動部署、systemd 單元與範本；check_boundaries.py 依賴方向檢查
@@ -125,7 +125,6 @@ git config core.hooksPath .githooks
 ```
 
 抓取、整理都只用標準庫；`llm` 模組的後端需要 `hermes-agent` 與 `ddgs`，兩者不在 uv 依賴裡、部署映像另行安裝（git pin，見 [llm/README.md](packages/llm/README.md)），collect 的搜尋與 writer、ask 經由它用本地模型。
-規則檔（`packages/writer/prompts/news-digest.md`）裡呼叫的指令都是 `uv run --locked --project <模組> …`，要在 repo 根目錄、有 uv 的環境下執行。
 
 ## 開發
 
@@ -145,7 +144,7 @@ npx nx run web-ui:dev        # 只起其中一個；web-server:dev、worker:dev 
 ```bash
 uv run --project packages/collect newsletter-collect --dry-run   # 只測來源連通性
 uv run --project packages/collect newsletter-collect             # 蒐集，產 data/curated/<date>.json（搜尋補充需要本地 LLM 端點設定，沒有就略過）
-uv run --project packages/writer newsletter-write                # LLM 依 prompts/news-digest.md 的規則寫 reports/<date>.md 並驗收（需要 NEWSLETTER_LLM_API_KEY 與本地端點）
+uv run --project packages/writer newsletter-write                # 讀原文、選題、寫 reports/<date>.md（需要 NEWSLETTER_LLM_API_KEY 與本地端點）
 npx nx run worker:once                                  # 整條流程一次跑完（蒐集 → 寫報告），和排程跑的是同一件事；有防重疊的鎖
 npx nx run worker:start                                 # 常駐排程服務（每天 08:00，見「排程」）
 (cd apps/web-ui && npm install && npm run build)        # 第一次（以及改了前端之後）：建置網頁前端
@@ -176,8 +175,8 @@ uv run --project packages/shared newsletter-feedback --stats    # 依來源／�
 所以分兩條路處理：
 
 **突變**（換題目、接新案子）→ 改 `config/interests.md`，用自然語言寫「核心 / 關注 /
-背景 / 不要」四級，並更新檔頂的 `updated:` 日期。`news-digest` 規則檔（`packages/writer/prompts/news-digest.md`）每次寫報告前都讀它，
-規則檔本身不存任何興趣清單。超過 90 天沒更新時，`newsletter-collect` 每次執行都會在 stderr 提醒一行。
+背景 / 不要」四級，並更新檔頂的 `updated:` 日期。寫報告的選題與內文每次都讀它，
+提示（`packages/writer/prompts/`）本身不存任何興趣清單。超過 90 天沒更新時，`newsletter-collect` 每次執行都會在 stderr 提醒一行。
 
 **漸變**（慢慢偏移，自己察覺不到）→ 靠標記累積資料。看完報告每則填 `+`（有用）、`-`（沒用）：
 可以直接寫在報告 Markdown 裡再跑 `uv run --project packages/shared newsletter-feedback` 收集（格式見 [shared/README.md](shared/README.md)「回饋標記」），

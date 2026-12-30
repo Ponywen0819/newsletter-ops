@@ -111,7 +111,7 @@ def test_round(api, jobs, monkeypatch):
     monkeypatch.setenv("NEWSLETTER_RUN_LABEL", "test")
     now = datetime.now(svc.ZoneInfo("Asia/Taipei"))
     service.scheduled, service.rounds = True, (now.time(),)
-    service.at = (now + svc.timedelta(hours=1)).time()  # 晨報還沒到
+    service.at = now.time().max  # 晨報還沒到
     service.tick(now)
     wait(lambda: finished(req) is not None)
     job = finished(req)

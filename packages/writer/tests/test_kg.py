@@ -6,7 +6,7 @@ import pytest
 
 from newsletter_shared import kg_flags, kg_store
 from newsletter_shared.kg_store import sources as _sources
-from newsletter_writer import kg
+from newsletter_writer import kg, notes
 from newsletter_writer.kg import (
     VERSION, background, build, edition, extract, grounded, grow_pool, main, norm, parse_json, prepare, rebuild, relate,
     statuses,
@@ -33,6 +33,9 @@ REPLIES = {
         {"uid": "f" * 16, "events": []},  # 不是今天的 uid：略過
     ]},
 }
+for _reply in REPLIES.values():
+    for _row in _reply["items"]:
+        _row.update(title="題", line="行", points=["點"])  # 筆記的必填欄位
 
 
 def fake(stamp: str, calls: list[str] | None = None):
@@ -73,9 +76,9 @@ def test_extract(root, pg):
     calls: list[str] = []
     con = kg_store.connect()
     try:
-        assert extract(con, "2026-01-01", DAY1, fake("2026-01-01", calls)) == {"items": 1, "extracted": 1, "dropped": 1}
+        assert extract(con, "2026-01-01", DAY1, fake("2026-01-01", calls), root=root) == {"items": 1, "extracted": 1, "dropped": 1}
         assert relate(con, "2026-01-01", {}, fake("2026-01-01", calls))["compared"] == 0
-        assert extract(con, "2026-01-01", DAY1, fake("2026-01-01", calls))["items"] == 0
+        assert extract(con, "2026-01-01", DAY1, fake("2026-01-01", calls), root=root)["items"] == 0
         assert calls == ["kg_extract"]
     finally:
         con.close()
@@ -84,7 +87,7 @@ def test_extract(root, pg):
 @pytest.fixture
 def built(root, pg):
     con = kg_store.connect()
-    extract(con, "2026-01-01", DAY1, fake("2026-01-01"))
+    extract(con, "2026-01-01", DAY1, fake("2026-01-01"), root=root)
     con.close()
     stats = build(root, "2026-01-02", fake("2026-01-02"))
     con = kg_store.connect()
@@ -155,7 +158,7 @@ def test_edition(monkeypatch):
 def test_grow_pool(root, pg):
     """候選池：有原文的才萃取，事件記在給的 edition；晨報 build 時不重抽。"""
     con = kg_store.connect()
-    extract(con, "2026-01-01", DAY1, fake("2026-01-01"))
+    extract(con, "2026-01-01", DAY1, fake("2026-01-01"), root=root)
     con.close()
     (root / "data" / "pool.json").write_text(json.dumps({i["uid"]: i for i in DAY2}), encoding="utf-8")
     calls: list[str] = []
@@ -301,17 +304,17 @@ def test_ask_all_stops_queued_batches_on_failure(monkeypatch):
 @pytest.mark.parametrize("raw, want", [(None, 2), ("", 2), (" ", 2), ("abc", 2), ("1", 1), (" 3 ", 3), ("0", 1), ("-5", 1), ("99", 4)])
 def test_parallel_asks(raw, want):
     """NEWSLETTER_KG_PARALLEL 打錯不能讓 import 失敗（newsletter-write 一 import 就會掛）。"""
-    assert kg.parallel_asks(raw) == want
+    assert notes.parallel_asks(raw) == want
 
 
 def test_extract_relate_multi_batch(root, pg, monkeypatch):
     """每批一則、各批同時問：結果和一次問完相同；別批的 uid 出現在這批的回覆裡不收。"""
-    monkeypatch.setattr(kg, "EXTRACT_BATCH", 1)
-    monkeypatch.setattr(kg, "RELATE_BATCH", 1)
+    monkeypatch.setattr(notes, "BATCH_ITEMS", 1)
+    monkeypatch.setattr(kg, "RELATE_CHARS", 1)
     con = kg_store.connect()
     try:
-        assert extract(con, "2026-01-01", DAY1, fake("2026-01-01"))["extracted"] == 1
-        stats = extract(con, "2026-01-02", DAY2, fake("2026-01-02"))
+        assert extract(con, "2026-01-01", DAY1, fake("2026-01-01"), root=root)["extracted"] == 1
+        stats = extract(con, "2026-01-02", DAY2, fake("2026-01-02"), root=root)
         assert stats == {"items": 2, "extracted": 2, "dropped": 0}  # 回覆含另一批的 uid：只收這批的，不重複
         assert con.execute("SELECT COUNT(*) FROM events WHERE date='2026-01-02'").fetchone()[0] == 2
         calls: list[str] = []
@@ -327,12 +330,12 @@ def test_reextract_forgets_old_events(root, pg, monkeypatch):
     """萃取器版本變了：同一則重抽，舊事件連同實體與連結一起刪掉。"""
     con = kg_store.connect()
     try:
-        extract(con, "2026-01-01", DAY1, fake("2026-01-01"))
-        extract(con, "2026-01-02", DAY2, fake("2026-01-02"))
+        extract(con, "2026-01-01", DAY1, fake("2026-01-01"), root=root)
+        extract(con, "2026-01-02", DAY2, fake("2026-01-02"), root=root)
         relate(con, "2026-01-02", {i["uid"]: kg.article(i) for i in DAY2}, fake("2026-01-02"))
         assert con.execute("SELECT COUNT(*) FROM links").fetchone()[0] > 0
         monkeypatch.setattr(kg, "VERSION", kg.VERSION + 1)
-        extract(con, "2026-01-01", DAY1, fake("2026-01-01"))
+        extract(con, "2026-01-01", DAY1, fake("2026-01-01"), root=root)
         old = con.execute("SELECT COUNT(*) FROM events WHERE uid=%s AND id=1", (A,)).fetchone()[0]
         assert old == 0  # 原本的 1 號事件不在了
         assert con.execute("SELECT COUNT(*) FROM links WHERE src=1 OR dst=1").fetchone()[0] == 0
