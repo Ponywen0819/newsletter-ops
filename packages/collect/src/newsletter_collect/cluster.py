@@ -2,7 +2,7 @@
 並把「很多家都在報、卻一則都沒收錄」的大事補進來。
 
 資訊原本在兩個地方被篩掉：去重只留一家的內容、配額按「則」算。這裡把同一件事的其他報導留下來（不佔配額），
-writer 才能把各家說法合成一篇專題（見 .claude/skills/news-digest/SKILL.md 的「專題」）。
+writer 才能把各家說法合成一篇專題（見 packages/writer/README.md「專題素材」）。
 2026-11-20 的例子：Anthropic 上市有 12 家報導，因為配額與每來源上限一則都沒進來。
 
 1. 去重時併掉的別家報導（curate 的 _dupes）直接當 coverage，不用模型。

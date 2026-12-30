@@ -1,8 +1,8 @@
 """補原文：收錄的新聞由程式抓原文，存進 curated 的 fulltext，writer 讀檔判斷，不必自己上網。
 
 抽文字：新聞優先只接 <p> 段落，段落太少才取整塊文字；論文取整塊（作者機構不在段落裡）。
-挑選：所有新聞（含搜尋補來的與 near_misses）、還沒有主會議資訊的 arXiv 前 PAPERS 篇
-（讀 arxiv.org/html/<id>，開頭有作者機構；沒有 HTML 版就讀 abs 頁）。抓不到就記 fulltext_error。
+挑選：所有新聞（含搜尋補來的與 near_misses）；arXiv 在白天的候選池只讀前 PAPERS 篇，收錄的全部讀
+（讀 arxiv.org/html/<id>；沒有 HTML 版就讀 abs 頁）。抓不到就記 fulltext_error。
 
 擋板：反廣告攔截／要開 JavaScript／機器人驗證的頁面不是內文，付費牆只留牆前面的開頭（太短就當抓不到）。
 內容不足：原文抓不到、摘要又短（或只是重複標題）的新聞不收，報告裡不會出現只有標題的項目；
@@ -20,7 +20,7 @@ from newsletter_collect import fetch
 from newsletter_shared import metrics, readability
 
 PAPERS = 3
-CHARS = 3000
+CHARS = 400_000  # 等於整篇都留（論文多在十幾萬字內）；只擋抽取出錯的頁面，再長模型也讀不下
 MAIN = re.compile(r"<(article|main)\b[^>]*>(.*?)</\1\s*>", re.S | re.I)
 DROP = re.compile(r"<(nav|header|footer|aside|form)\b.*?</\1\s*>", re.S | re.I)
 PARA = re.compile(r"<p\b[^>]*>(.*?)</p\s*>", re.S | re.I)
@@ -52,14 +52,14 @@ def is_paper(item: dict) -> bool:
     return item.get("source", "").startswith("arXiv")
 
 
-def targets(items: list[dict]) -> list[dict]:
-    """新聞全部；arXiv 只讀還沒有主會議資訊的前 PAPERS 篇（摘要已經是內容，讀全文只為了作者機構）。"""
+def targets(items: list[dict], max_papers: int = PAPERS) -> list[dict]:
+    """新聞全部；arXiv 只讀前 max_papers 篇（候選池裡的論文很多，大部分不會收錄）。"""
     picked: list[dict] = []
     papers = 0
     for item in sorted(items, key=lambda i: i.get("rank", 0), reverse=True):
         if not is_paper(item):
             picked.append(item)
-        elif (item.get("venue") or {}).get("status") != "main" and papers < PAPERS:
+        elif papers < max_papers:
             picked.append(item)
             papers += 1
     return picked
@@ -133,6 +133,9 @@ def fetch_one(item: dict, get: Callable[[str], str], partial_min: int) -> None:
             error = why
             continue
         if text:
+            if len(text) >= CHARS:
+                why = f"超過 {CHARS:,} 字"
+                print(f"[enrich] 原文{why}，只留前面：{url}", file=sys.stderr)
             item["fulltext"] = text
             if why:
                 item["fulltext_note"] = f"{why}：只有開頭"
@@ -141,11 +144,11 @@ def fetch_one(item: dict, get: Callable[[str], str], partial_min: int) -> None:
     item["fulltext_error"] = error
 
 
-def enrich(items: list[dict], config: dict, get: Callable[[str], str] | None = None) -> None:
+def enrich(items: list[dict], config: dict, get: Callable[[str], str] | None = None, max_papers: int = PAPERS) -> None:
     """就地加上 fulltext 或 fulltext_error。已經抓過的（有其中一個欄位）不重抓。"""
     get = get or fetch.page_getter(config)
     partial_min = {**DETAIL, **config.get("detail", {})}["min_summary"]  # 付費牆前的開頭要和摘要一樣長才算數
-    picked = [i for i in targets(items) if "fulltext" not in i and "fulltext_error" not in i]
+    picked = [i for i in targets(items, max_papers) if "fulltext" not in i and "fulltext_error" not in i]
     if not picked:
         return
     with metrics.timed("enrich", items=len(picked)) as m:
@@ -163,7 +166,7 @@ def settle(items: list[dict], reserve: list[dict], config: dict,
     搜尋補來的不補位（它們本來就是額外的）。回傳 (留下的, 拿掉的)，拿掉的加上 dropped_reason。"""
     get = get or fetch.page_getter(config)
     cfg = config.get("detail", {})
-    enrich(items, config, get)
+    enrich(items, config, get, len(items))
     kept, dropped = [], []
     for item in items:
         if why := lacks_detail(item, cfg):
@@ -179,7 +182,7 @@ def settle(items: list[dict], reserve: list[dict], config: dict,
         if not batch:
             break
         pool = rest
-        enrich(batch, config, get)
+        enrich(batch, config, get, len(batch))
         for item in batch:
             if not lacks_detail(item, cfg):
                 kept.append(item)

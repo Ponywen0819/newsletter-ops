@@ -16,6 +16,7 @@ from urllib.parse import urlparse
 SKIP_TAGS = frozenset({
     "script", "style", "noscript", "svg", "canvas", "iframe", "template",
     "nav", "header", "footer", "aside", "form", "button", "select", "textarea", "dialog",
+    "annotation",  # 數學式的 LaTeX 副本，和前面的符號重複
 })
 BLOCK_TAGS = frozenset({
     "p", "div", "section", "article", "main", "li", "blockquote", "pre",
@@ -27,7 +28,7 @@ VOID_TAGS = frozenset({
 NOISE_ATTR = re.compile(
     r"(?:^|[\s_-])(sidebar|cookie|consent|newsletter|subscribe|related|recommend|"
     r"share|social|comment|breadcrumb|promo|advert|ad-slot|ads|banner|popup|modal|"
-    r"navbar|menu|toolbar|pagination|pager|copyright)(?:$|[\s_-])",
+    r"navbar|menu|toolbar|pagination|pager|copyright|bibliography)(?:$|[\s_-])",
     re.I,
 )
 CONTENT_ATTR = re.compile(
@@ -165,7 +166,7 @@ def _extract_by_class(page: str, cls: str) -> list[str]:
     return parser.captured
 
 
-def extract_article(page: str, *, max_chars: int = 3000, paragraphs: bool = True) -> str:
+def extract_article(page: str, *, max_chars: int = 100_000, paragraphs: bool = True) -> str:
     """從一般網頁抽乾淨正文：優先取 <article>／<main>，過濾連結農場段落與雜訊區塊。"""
     m = MAIN_RE.search(page)
     fragment = m.group(2) if m else re.split(r"<body\b[^>]*>", page, maxsplit=1, flags=re.I)[-1]
@@ -188,7 +189,7 @@ def extract_article(page: str, *, max_chars: int = 3000, paragraphs: bool = True
 
 
 def _extract_arxiv(page: str, max_chars: int) -> str | None:
-    """arXiv 論文頁（abs 或 html）：結構化抽出標題、作者、摘要與註記（會議／機構）。"""
+    """arXiv 摘要頁（abs）：結構化抽出標題、作者、摘要與註記（會議／機構）。"""
     parts: list[str] = []
     for label, cls in (("Title", "title"), ("Authors", "authors"), ("Authors", "ltx_authors"),
                        ("Abstract", "abstract"), ("Abstract", "ltx_abstract"),
@@ -223,11 +224,12 @@ def _extract_hn(page: str, max_chars: int) -> str | None:
     return None
 
 
-def extract_for_url(url: str, page: str, *, max_chars: int = 3000, paragraphs: bool = True) -> str:
+def extract_for_url(url: str, page: str, *, max_chars: int = 100_000, paragraphs: bool = True) -> str:
     """依網址套用專用解析器（arXiv／GitHub／HN），否則走通用 DOM Readability。"""
-    host = (urlparse(url).hostname or "").lower()
+    parsed = urlparse(url)
+    host = (parsed.hostname or "").lower()
     specialized: str | None = None
-    if host.endswith("arxiv.org"):
+    if host.endswith("arxiv.org") and not parsed.path.startswith("/html/"):  # html 是論文全文，走通用抽取
         specialized = _extract_arxiv(page, max_chars)
     elif host in ("github.com", "www.github.com"):
         specialized = _extract_github(page, max_chars)

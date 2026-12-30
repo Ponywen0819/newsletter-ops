@@ -6,7 +6,7 @@
 !*/*/pyproject.toml
 !*/*/uv.lock
 !*/*/src
-# writer 的 news-digest 規則檔（packages/writer/prompts/，經系統提示注入）
+# writer 的提示（packages/writer/prompts/）
 !*/*/prompts
 !apps/web-ui/index.html
 !apps/web-ui/package.json

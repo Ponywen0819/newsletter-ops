@@ -50,10 +50,10 @@ RSS 弱的主題由模型用 WebSearch 補，但**補哪些主題、收不收下
 
 ## 補原文
 
-writer 不上網，判讀需要的原文由這裡先抓好，存在項目的 `fulltext`（約 3000 字純文字；有 `<article>` 或 `<main>` 就只取它）：
+writer 不上網，判讀需要的原文由這裡先抓好，存在項目的 `fulltext`（整篇純文字；有 `<article>` 或 `<main>` 就只取它）：
 
 - 所有新聞（含搜尋補來的與 `near_misses`）。同一網域依序抓、守 `request.delay_seconds` 的間隔，不同網域並行；
-- 還沒有主會議資訊的 arXiv 論文前 3 篇，讀 `arxiv.org/html/<id>`（開頭有作者機構），沒有 HTML 版就讀 abs 頁。
+- arXiv 論文：收錄的全部讀 `arxiv.org/html/<id>`，沒有 HTML 版就讀 abs 頁；白天的候選池只讀 rank 最高的 3 篇。
 
 抓不到的記在 `fulltext_error`（例如 OpenAI、WSJ、Science 對非瀏覽器回 403／401）。
 

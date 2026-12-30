@@ -12,14 +12,25 @@ from urllib.parse import urlparse
 
 from newsletter_shared.report_data import parse_report
 
+_NUM = r"\d+(?:,\d{3})+(?:\.\d+)?|\d+(?:\.\d+)?"
+_SCALE = {"兆": 1e12, "trillion": 1e12, "tn": 1e12, "t": 1e12, "十億": 1e9, "billion": 1e9, "bn": 1e9, "b": 1e9, "億": 1e8, "亿": 1e8,
+          "千萬": 1e7, "百萬": 1e6, "million": 1e6, "mn": 1e6, "m": 1e6, "十萬": 1e5, "萬": 1e4, "万": 1e4,
+          "megapixel": 1e6, "thousand": 1e3, "k": 1e3, "千": 1e3}
+_SCALE_RE = r"十億|千萬|百萬|十萬|兆|億|亿|萬|万|千|(?:megapixel|trillion|billion|million|thousand|bn|tn|mn|[BMKT])(?![A-Za-z])"
+# 一個量：可以是「1億6,180萬」這種連寫
+_QUANTITY = rf"(?:{_NUM})[\s-]?(?:{_SCALE_RE})?(?:(?<=[兆億萬])(?:{_NUM})(?:{_SCALE_RE})?)*"
 # 具單位／百分比／金額的高訊號數字（避開年份與純小序號）
 METRIC_RE = re.compile(
-    r"(?:US\$|\$|€|£|¥)\s*(\d+(?:,\d{3})*(?:\.\d+)?)\s*(B|M|K|T|億|萬|兆|billion|million|thousand)?"
-    r"|(\d+(?:,\d{3})*(?:\.\d+)?)\s*(%|％|億美元|萬元|億元|兆元|億|萬|倍|x\b|nm\b|GB\b|TB\b|PB\b|MW\b|GW\b|TOPS\b|TFLOPS\b|[BMK]\b)",
-    re.I,
-)
+    rf"(?P<cur>US\$|\$|€|£|¥)?\s*(?P<num>{_QUANTITY})\s*"
+    r"(?P<unit>%|％|美元|元|倍|x\b|nm\b|GB\b|TB\b|PB\b|MW\b|GW\b|TOPS\b|TFLOPS\b)?", re.I)
+_PART_RE = re.compile(rf"({_NUM})[\s-]?({_SCALE_RE})?", re.I)
+_SOURCE_RE = re.compile(_QUANTITY, re.I)
+_RANGE_RE = re.compile(rf"({_NUM})\s*(?:to|and|or|至|到|、|[-–—~～])\s*\$?(?:{_NUM})[\s-]?({_SCALE_RE})", re.I)
+_WORDS = {"a": 1, "one": 1, "two": 2, "three": 3, "four": 4, "five": 5, "six": 6, "seven": 7, "eight": 8, "nine": 9, "ten": 10,
+          "half a": 0.5, "一": 1, "二": 2, "兩": 2, "三": 3, "四": 4, "五": 5, "六": 6, "七": 7, "八": 8, "九": 9, "十": 10, "百": 100}
+_WORD_RE = re.compile(rf"(\b(?:half a|a|one|two|three|four|five|six|seven|eight|nine|ten)\b|[一二兩三四五六七八九十百])[\s-]?({_SCALE_RE}|成|times|fold)", re.I)
+_TIMES = {"double": 2, "twice": 2, "triple": 3, "half": 50}
 URL_RE = re.compile(r"https?://[^\s)>\]\"']+")
-NUM_TOKEN_RE = re.compile(r"\d+(?:,\d{3})*(?:\.\d+)?")
 
 
 def _norm_url(url: str) -> str:
@@ -58,45 +69,47 @@ def _build_sources(curated: dict, kg_bg: dict | None) -> tuple[dict[str, dict], 
     return by_uid, peers
 
 
-def _source_numbers(text: str) -> set[str]:
-    """把來源原文的所有數字做標準化集合（含常見單位換算：如 1.5B ↔ 15 億／1500）。"""
-    out: set[str] = set()
-    for raw in NUM_TOKEN_RE.findall(text):
-        clean = raw.replace(",", "")
-        out.add(clean)
-        try:
-            val = float(clean)
-        except ValueError:
-            continue
-        if val == int(val):
-            out.add(str(int(val)))
-        else:
-            out.add(f"{val:g}")
-            out.add(str(round(val)))
-        # 常見單位換算（英文 billion ↔ 中文 億＝×10，million ↔ 萬＝×100）
-        for factor in (10.0, 0.1, 100.0, 0.01, 1000.0, 0.001):
-            scaled = val * factor
-            if scaled >= 1 and abs(scaled - round(scaled)) < 1e-6:
-                out.add(str(round(scaled)))
+def _parts(quantity: str) -> list[tuple[float, float]]:
+    """「1億6,180萬」→ [(1.0, 1e8), (6180.0, 1e4)]。"""
+    return [(float(n.replace(",", "")), _SCALE.get((unit or "").lower(), 1.0)) for n, unit in _PART_RE.findall(quantity)]
+
+
+def _source_numbers(text: str) -> set[float]:
+    """原文裡的量，換算成絕對值；有單位的另收不帶單位的讀法（12.8T 不一定是兆），比對帶單位的數字時對不上，不會放水。"""
+    out: set[float] = set()
+    for m in _SOURCE_RE.finditer(text):
+        parts = _parts(m[0])
+        out.add(sum(n * scale for n, scale in parts))
+        out.update(v for n, scale in parts for v in (n, n * scale))
+    for n, unit in _RANGE_RE.findall(text):  # 3 to 4 billion：前一個數字也是 billion
+        out.add(float(n.replace(",", "")) * _SCALE[unit.lower()])
+    for word, unit in _WORD_RE.findall(text):
+        out.add(_WORDS[word.lower()] * (10 if unit == "成" else _SCALE.get(unit.lower(), 1)))
+    lower = text.lower()
+    out.update(v for word, v in _TIMES.items() if word in lower)
     return out
 
 
-def _extract_metrics(text: str) -> list[tuple[str, str]]:
-    """回傳 [(完整片語, 數字字串)]。"""
-    found: list[tuple[str, str]] = []
+def _extract_metrics(text: str) -> list[tuple[str, float, float]]:
+    """回傳 [(完整片語, 絕對值, 最後一位的大小)]。"""
+    found = []
     for m in METRIC_RE.finditer(text):
-        num = (m.group(1) or m.group(3) or "").replace(",", "")
-        if not num:
+        parts = _parts(m["num"])
+        scale = parts[-1][1]
+        if not (m["cur"] or m["unit"] or scale > 1):
             continue
-        # 略過明顯的年份或單純 1-2 位無小數倍數
-        try:
-            val = float(num)
-        except ValueError:
-            continue
-        if 1990 <= val <= 2039 and "." not in num and not m.group(2) and (m.group(4) or "") not in ("%", "％"):
-            continue
-        found.append((m.group(0).strip(), num))
+        value = sum(n * k for n, k in parts)
+        digits = re.findall(_NUM, m["num"])[-1]
+        step = scale * 10.0 ** -len(digits.partition(".")[2])
+        found.append((m[0].strip(), value, step))
     return found
+
+
+def _supported(value: float, step: float, numbers: set[float]) -> bool:
+    """四捨五入或捨去到報告寫的位數後相同；結尾是 0 的整數（300 億）多半是概數，容許 2%。"""
+    slack = value * 0.02 if step >= 1 and value % (step * 10) == 0 else 0.0
+    low, high = max(step / 2, slack) * (1 + 1e-6), max(step, slack) * (1 - 1e-6)
+    return any(-low <= n - value <= high for n in numbers)
 
 
 def _collect_inline(node: object, parts: list[str], urls: list[str]) -> None:
@@ -117,12 +130,35 @@ def _collect_inline(node: object, parts: list[str], urls: list[str]) -> None:
         urls.extend(URL_RE.findall(node))
 
 
+def _inherit_uids(items: list[dict]) -> list[dict]:
+    """專題的 mark 只掛在最後一條，前面幾條也算它的。"""
+    out: list[dict] = []
+    uids = None
+    for item in reversed(items):
+        uids = item.get("uids") or uids
+        out.append({**item, "uids": uids} if uids else item)
+    return out[::-1]
+
+
+def _by_url(items: list[dict]) -> dict[str, dict]:
+    """網址 → 素材；同一篇報導的好幾個事件併成一筆。"""
+    out: dict[str, dict] = {}
+    for i in items:
+        if isinstance(i.get("url"), str) and i["url"]:
+            key = _norm_url(i["url"])
+            old = out.get(key)
+            out[key] = {**old, "summary": f"{old.get('summary') or ''} {i.get('summary') or ''}"} if old else i
+    return out
+
+
 def _blocks_with_uids(report: dict) -> list[tuple[list[str], str, list[str]]]:
     """取出報告裡所有掛有 uid 的項目：(uids, 純文字, 連結網址清單)。"""
     blocks: list[tuple[list[str], str, list[str]]] = []
 
     def walk(node: object) -> None:
         if isinstance(node, dict):
+            if node.get("type") == "list":
+                node = {"items": _inherit_uids(node["items"])}
             uids = node.get("uids")
             if isinstance(uids, list) and uids:
                 parts: list[str] = []
@@ -156,28 +192,24 @@ def _check_block_urls(uids: list[str], urls: list[str], valid_items: list[dict],
 
 def _check_block_numbers(uids: list[str], text: str, valid_items: list[dict]) -> list[dict]:
     corpus = " ".join(str(i.get(k) or "") for i in valid_items for k in ("title", "summary", "fulltext", "quote"))
-    src_nums = _source_numbers(corpus)
-    out: list[dict] = []
-    seen_phrase: set[str] = set()
-    for phrase, num in _extract_metrics(text):
-        if phrase in seen_phrase:
-            continue
-        seen_phrase.add(phrase)
-        fval = float(num)
-        norm_num = str(int(fval)) if fval == int(fval) else f"{fval:g}"
-        if num not in src_nums and norm_num not in src_nums:
-            out.append({"uids": uids, "phrase": phrase})
-    return out
+    numbers = _source_numbers(corpus)
+    return [{"uids": uids, "phrase": phrase}
+            for phrase, (value, step) in {p: (v, s) for p, v, s in _extract_metrics(text)}.items()
+            if not _supported(value, step, numbers)]
+
+
+def missing_numbers(text: str, sources: list[dict]) -> list[str]:
+    """text 裡有單位的關鍵數字，在 sources（title／summary／fulltext／quote）找不到的。"""
+    return [m["phrase"] for m in _check_block_numbers([], text, sources)]
 
 
 def check_report(report_md: str, curated: dict, kg_bg: dict | None = None) -> dict:
     """檢查單份晨報的事實忠實度。"""
     parsed = parse_report(report_md)
     by_uid, story_peers = _build_sources(curated, kg_bg)
-    known_urls = {_norm_url(i["url"]) for i in by_uid.values() if isinstance(i.get("url"), str) and i["url"]}
-    if isinstance(kg_bg, dict):
-        known_urls.update(_norm_url(ev["url"]) for ev in (kg_bg.get("events") or [])
-                          if isinstance(ev, dict) and isinstance(ev.get("url"), str) and ev["url"])
+    past = [ev for ev in (kg_bg.get("events") or []) if isinstance(ev, dict)] if isinstance(kg_bg, dict) else []
+    by_url = _by_url([*by_uid.values(), *past])
+    known_urls = set(by_url)
 
     unknown_uids: list[str] = []
     url_mismatches: list[dict] = []
@@ -195,6 +227,7 @@ def check_report(report_md: str, curated: dict, kg_bg: dict | None = None) -> di
         if not valid_items:
             continue
         url_mismatches.extend(_check_block_urls(uids, urls, valid_items, known_urls))
+        valid_items.extend(by_url[u] for u in map(_norm_url, urls) if u in by_url)  # 前因與關聯引用的是別組的新聞
         ungrounded_numbers.extend(_check_block_numbers(uids, text, valid_items))
 
     errors: list[str] = []

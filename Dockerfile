@@ -89,7 +89,7 @@ COPY --from=build-worker /opt/hermes-agent /opt/hermes-agent
 COPY --chown=app:app packages/writer/prompts ./packages/writer/prompts
 # read_only: true 容器的 /home/app 不可寫；把 hermes-agent 狀態目錄導到 tmpfs (/tmp)
 ENV PATH="/opt/worker/bin:${PATH}" HERMES_HOME="/tmp/hermes"
-# 載入不了 Hermes 或讀不到寫作規則時，讓建置直接失敗
-RUN --mount=type=tmpfs,target=/tmp python -c "import ddgs; from newsletter_llm.hermes_backend import _load; from newsletter_writer.write import load_skill_prompt; _load(); assert load_skill_prompt().strip()"
+# 載入不了 Hermes 或讀不到寫作提示時，讓建置直接失敗
+RUN --mount=type=tmpfs,target=/tmp python -c "import ddgs; from newsletter_llm.hermes_backend import _load; from newsletter_writer.compose import PROMPT_DIR; _load(); [(PROMPT_DIR / f'{n}.md').read_text() for n in ('read', 'select', 'story', 'check', 'paper')]"
 CMD ["worker", "--host", "0.0.0.0", "--port", "8790"]
 COPY --chown=app:app config ./config

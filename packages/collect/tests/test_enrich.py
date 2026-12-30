@@ -41,7 +41,8 @@ def fake(pages: dict):
 def test_targets():
     got = items()
     # 新聞全部都抓（不再只抓每主題前 3 則：沒抓的那則被選成頭條，報告就只剩標題）
-    assert {i["uid"] for i in targets(got)} == {"n0", "n1", "n2", "n3", "n4", "s1", "p0", "p1", "p2"}
+    assert {i["uid"] for i in targets(got)} == {"n0", "n1", "n2", "n3", "n4", "s1", "p_main", "p0", "p1"}
+    assert {"p2", "p_main"} <= {i["uid"] for i in targets(got, len(got))}
     assert urls_for(got[-1]) == ["http://arxiv.org/html/3v1", "http://arxiv.org/abs/3v1"]
 
 
